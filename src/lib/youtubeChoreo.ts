@@ -1,3 +1,4 @@
+import { getPresetYouTubeId } from '../data/youtubePresets';
 import { AiChoreoRecord, ChoreographyStep, Difficulty, MoveId, Song } from '../types/game';
 
 export interface YouTubeVideoMeta {
@@ -279,6 +280,16 @@ export async function findBestYouTubeForSong(
   title: string,
   artist: string
 ): Promise<YouTubeVideoMeta | null> {
+  const presetId = getPresetYouTubeId(title, artist);
+  if (presetId) {
+    return {
+      videoId: presetId,
+      title: `${title} - ${artist} (Just Dance)`,
+      author: 'YouTube',
+      thumbnailUrl: `https://i.ytimg.com/vi/${presetId}/hqdefault.jpg`,
+      watchUrl: `https://www.youtube.com/watch?v=${presetId}`,
+    };
+  }
   if (isStaticGitHubHost()) return null;
   const key = `${title.toLowerCase().trim()}|${artist.toLowerCase().trim()}`;
   if (searchMemoryCache.has(key)) return searchMemoryCache.get(key) ?? null;

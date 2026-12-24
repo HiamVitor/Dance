@@ -11,6 +11,7 @@ import songFogoImg from '../assets/images/song_fogo_1797809900020.jpg';
 import songMeianoiteImg from '../assets/images/song_meianoite_1797809899991.jpg';
 import songUrbanoImg from '../assets/images/song_urbano_1797809902865.jpg';
 import songVeraoImg from '../assets/images/song_verao_1797809900487.jpg';
+import { getPresetYouTubeId } from './youtubePresets';
 export { MOVE_DEFINITIONS } from './moves';
 
 export const AVATAR_COLORS = [
@@ -400,6 +401,7 @@ export const SONGS: Song[] = RAW_JUST_DANCE_SONGS.map((entry, idx) => {
     svgTheme,
     musicStyle,
     featured: title === 'Rasputin' || title === 'Blinding Lights',
+    youtubeVideoId: getPresetYouTubeId(title, artist),
     description: `Coreografia inspirada em ${edition} · ${genre} em ${bpm} BPM com passos guiados no ritmo.`,
     steps: buildStructuredSteps(title, bpm, durationSec, musicStyle, difficulty),
   };

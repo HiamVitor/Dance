@@ -55,7 +55,6 @@ import {
   Song,
 } from '../types/game';
 import { AiSyncProgressBar } from './AiSyncProgressBar';
-import { CoachCanvas } from './CoachCanvas';
 import { FramingSilhouette } from './FramingSilhouette';
 import { MovePictogram } from './MovePictogram';
 import { PictogramConveyor } from './PictogramConveyor';
@@ -1623,31 +1622,9 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
             </div>
           )}
 
-          {/* Live Synced Coach Preview (mirrors real MP4 dancer frame-by-frame OR YouTube AI customPose!) */}
-          <div className="rounded-2xl bg-[#121620] border border-white/10 p-3.5 grid sm:grid-cols-12 gap-3.5 items-center">
-            <div className="sm:col-span-5 aspect-[4/3] sm:aspect-video rounded-xl overflow-hidden bg-[#07090D] border border-white/12 relative">
-              <CoachCanvas
-                move={currentStep?.move ?? 'hip_sway'}
-                bpm={analysis?.bpm ?? 116}
-                accentColor={compareMode === 'direct' ? '#F5B700' : '#3B82F6'}
-                customPose={compareMode === 'youtube' ? currentStep?.customPose : undefined}
-                livePose={compareMode === 'direct' ? liveCoachPose : null}
-                coachMode={coachMode}
-                isPlaying={isPlaying}
-                fullStage
-              />
-              <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-black/65 border border-white/15 px-2 py-0.5 text-[10px] font-bold text-[#FDE047]">
-                {compareMode === 'direct'
-                  ? liveCoachPose
-                    ? 'Boneco copiando MP4 ao vivo'
-                    : 'Aguardando dançarino...'
-                  : analysis?.videoAnalyzed
-                  ? 'Boneco copiado do vídeo'
-                  : 'Boneco IA sincronizado'}
-              </span>
-            </div>
-
-            <div className="sm:col-span-7 space-y-2.5 min-w-0">
+          {/* Controls & step summary (video-only mode, no animated doll) */}
+          <div className="rounded-2xl bg-[#121620] border border-white/10 p-3.5">
+            <div className="space-y-2.5 min-w-0">
               {compareMode === 'direct' ? (
                 <>
                   <div className="flex items-center justify-between gap-2">

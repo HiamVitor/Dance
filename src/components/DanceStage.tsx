@@ -4,6 +4,7 @@ import {
   CameraOff,
   ChevronLeft,
   Expand,
+  ExternalLink,
   EyeOff,
   Film,
   Flame,
@@ -12,11 +13,11 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
-  Music,
   Pause,
   Play,
   Repeat,
   RotateCcw,
+  Search,
   Share2,
   Shrink,
   SkipForward,
@@ -42,10 +43,12 @@ import { useTrackPreview } from '../lib/trackPreview';
 import { shareOrDownloadResultCard } from '../lib/shareCard';
 import {
   applyAiChoreoToSong,
+  extractYouTubeIdClient,
   findBestYouTubeForSong,
   generateAiChoreo,
   getChoreoCycleDuration,
   loadYouTubeIframeApi,
+  resolveYouTubeOEmbedClient,
   YTPlayerInstance,
 } from '../lib/youtubeChoreo';
 import {
@@ -73,7 +76,6 @@ import {
 } from '../types/game';
 import { AiSyncProgressBar } from './AiSyncProgressBar';
 import { AvatarBadge } from './AvatarBadge';
-import { CoachCanvas } from './CoachCanvas';
 import { FramingSilhouette } from './FramingSilhouette';
 import { PictogramConveyor } from './PictogramConveyor';
 
@@ -284,10 +286,11 @@ export function DanceStage({
   practiceRangeRef.current = practiceRange;
   lowLightRef.current = lowLight;
 
-  // Universal YouTube + AI Sync state (pure YouTube video on main stage, no middle coach)
-  const [stageSource, setStageSource] = useState<'coach' | 'youtube'>(
-    savedAiChoreo?.youtubeVideoId || baseSong.youtubeVideoId ? 'youtube' : 'coach'
-  );
+  // YouTube-only stage state (no animated coach doll)
+  const [manualYoutubeId, setManualYoutubeId] = useState<string | null>(null);
+  const [ytSearching, setYtSearching] = useState(false);
+  const [ytInput, setYtInput] = useState('');
+  const [showYtPicker, setShowYtPicker] = useState(false);
   const [syncingAi, setSyncingAi] = useState(false);
   const [syncProgress, setSyncProgress] = useState(0);
   const [syncStageLabel, setSyncStageLabel] = useState('Sincronizando dança com IA...');
@@ -296,7 +299,10 @@ export function DanceStage({
   const [syncFromCache, setSyncFromCache] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  const activeYoutubeId = localAiChoreo?.youtubeVideoId ?? baseSong.youtubeVideoId ?? null;
+  const activeYoutubeId = manualYoutubeId ?? localAiChoreo?.youtubeVideoId ?? baseSong.youtubeVideoId ?? null;
+  const ytSearchHref = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+    `${baseSong.title} ${baseSong.artist} Just Dance`
+  )}`;
 
   // Optional user-loaded local video or MP3 file
   const [localMediaUrl, setLocalMediaUrl] = useState<string | null>(null);
@@ -311,9 +317,9 @@ export function DanceStage({
   const [judgmentBanner, setJudgmentBanner] = useState<JudgmentBanner | null>(null);
   const [finalResult, setFinalResult] = useState<MatchResult | null>(null);
 
-  // Real MP3 track preview fetched from Deezer API
-  const { preview: realPreview, loading: loadingPreview } = useTrackPreview(song);
-  const [preferRealMusic, setPreferRealMusic] = useState(true);
+  // Real MP3 track preview fetched from Deezer API (used only for cover art on ready card)
+  const { preview: realPreview } = useTrackPreview(song);
+  const preferRealMusic = true;
   const hasRealAudio = Boolean(realPreview?.ok && realPreview.previewUrl);
 
   // Real YouTube video duration captured from YT.Player API
@@ -363,13 +369,12 @@ export function DanceStage({
   const localMediaTypeRef = useRef<'video' | 'audio' | null>(null);
   const realAudioUrlRef = useRef<string | null>(null);
   const preferRealRef = useRef(true);
-  const stageSourceRef = useRef<'coach' | 'youtube'>(stageSource);
   const activeYoutubeIdRef = useRef<string | null>(activeYoutubeId);
-  const isYoutubeActive = stageSource === 'youtube';
+  const isYoutubeActive = Boolean(activeYoutubeId);
   const effectiveDuration =
     localMediaType && localDurationSec && localDurationSec >= 10
       ? Math.min(900, Math.round(localDurationSec))
-      : isYoutubeActive && activeYoutubeId && ytDurationSec && ytDurationSec >= 10
+      : isYoutubeActive && ytDurationSec && ytDurationSec >= 10
       ? Math.min(900, Math.round(ytDurationSec))
       : isYoutubeActive && localAiChoreo?.durationSec && localAiChoreo.durationSec >= 10
       ? Math.min(900, Math.round(localAiChoreo.durationSec))
@@ -380,7 +385,6 @@ export function DanceStage({
   localMediaTypeRef.current = localMediaType;
   realAudioUrlRef.current = hasRealAudio ? realPreview!.previewUrl! : null;
   preferRealRef.current = preferRealMusic;
-  stageSourceRef.current = stageSource;
   activeYoutubeIdRef.current = activeYoutubeId;
 
   // Cleanup local object URL on unmount
@@ -787,7 +791,7 @@ export function DanceStage({
     setPhase('playing');
     if (localMediaTypeRef.current && localMediaRef.current) {
       localMediaRef.current.play().catch(() => {});
-    } else if (stageSourceRef.current !== 'coach' && activeYoutubeIdRef.current && ytPlayerRef.current) {
+    } else if (activeYoutubeIdRef.current && ytPlayerRef.current) {
       try {
         ytPlayerRef.current.playVideo();
       } catch {
@@ -833,7 +837,7 @@ export function DanceStage({
         localMediaRef.current.play().catch(() => {
           audioRef.current?.startSong(song);
         });
-      } else if (stageSourceRef.current !== 'coach' && activeYoutubeIdRef.current && ytPlayerRef.current) {
+      } else if (activeYoutubeIdRef.current && ytPlayerRef.current) {
         try {
           if (muted) ytPlayerRef.current.mute();
           else ytPlayerRef.current.unMute();
@@ -861,9 +865,37 @@ export function DanceStage({
     };
   }, [phase, song, muted]);
 
-  // Mount YouTube IFrame Player when synced YouTube or Split mode is active
+  // Reset manual picker state when changing song & auto-find YouTube video if missing
   useEffect(() => {
-    if (stageSource === 'coach' || !activeYoutubeId || localMediaType === 'video') {
+    setManualYoutubeId(null);
+    setYtInput('');
+    setShowYtPicker(false);
+    setSyncError(null);
+  }, [baseSong.id]);
+
+  useEffect(() => {
+    if (activeYoutubeId || localMediaType === 'video') return;
+    let alive = true;
+    setYtSearching(true);
+    findBestYouTubeForSong(baseSong.title, baseSong.artist)
+      .then((found) => {
+        if (!alive) return;
+        if (found?.videoId) {
+          setManualYoutubeId(found.videoId);
+          setSyncError(null);
+        }
+      })
+      .finally(() => {
+        if (alive) setYtSearching(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [baseSong.id, baseSong.title, baseSong.artist, activeYoutubeId, localMediaType]);
+
+  // Mount YouTube IFrame Player whenever a YouTube video is selected
+  useEffect(() => {
+    if (!activeYoutubeId || localMediaType === 'video') {
       try {
         ytPlayerRef.current?.destroy();
       } catch {
@@ -909,8 +941,8 @@ export function DanceStage({
             }
           },
           onError: () => {
-            setSyncError('YouTube bloqueou este vídeo incorporado. Alternando para o Palco IA.');
-            setStageSource('coach');
+            setSyncError('Este vídeo do YouTube bloqueou reprodução incorporada. Cole outro link abaixo.');
+            setShowYtPicker(true);
           },
         },
       });
@@ -926,7 +958,48 @@ export function DanceStage({
       ytPlayerRef.current = null;
       if (ytContainerRef.current) ytContainerRef.current.innerHTML = '';
     };
-  }, [stageSource, activeYoutubeId, localMediaType, finishSong, captureYtDuration]);
+  }, [activeYoutubeId, localMediaType, finishSong, captureYtDuration]);
+
+  const handleApplyYoutubeUrl = useCallback(async () => {
+    const id = extractYouTubeIdClient(ytInput);
+    if (!id) {
+      setSyncError('Link inválido. Cole uma URL do YouTube (ex.: youtube.com/watch?v=...) ou o ID de 11 caracteres.');
+      return;
+    }
+    setSyncError(null);
+    setManualYoutubeId(id);
+    setShowYtPicker(false);
+    setYtInput('');
+
+    const meta = await resolveYouTubeOEmbedClient(`https://www.youtube.com/watch?v=${id}`);
+    const baseRecord: AiChoreoRecord = localAiChoreoRef.current
+      ? {
+          ...localAiChoreoRef.current,
+          youtubeVideoId: id,
+          youtubeTitle: meta?.title ?? localAiChoreoRef.current.youtubeTitle ?? baseSong.title,
+          youtubeAuthor: meta?.author ?? localAiChoreoRef.current.youtubeAuthor ?? baseSong.artist,
+          youtubeThumbnail: meta?.thumbnailUrl ?? localAiChoreoRef.current.youtubeThumbnail,
+        }
+      : {
+          youtubeVideoId: id,
+          youtubeTitle: meta?.title ?? `${baseSong.title} - ${baseSong.artist}`,
+          youtubeAuthor: meta?.author ?? baseSong.artist,
+          youtubeThumbnail: meta?.thumbnailUrl ?? `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+          durationSec: baseSong.durationSec,
+          videoAnalyzed: false,
+          source: 'ai_text',
+          bpm: baseSong.bpm,
+          style: baseSong.genre,
+          difficulty: baseSong.difficulty,
+          coachSummary: 'Vídeo do YouTube vinculado pelo usuário.',
+          signatureMoves: [],
+          steps: baseSong.steps,
+          generatedAt: Date.now(),
+        };
+    localAiChoreoRef.current = baseRecord;
+    setLocalAiChoreo(baseRecord);
+    onSaveAiChoreoRef.current?.(baseSong.id, baseRecord);
+  }, [ytInput, baseSong]);
 
   const handleSyncYouTubeAi = useCallback(
     async (switchToVideo = false) => {
@@ -984,7 +1057,8 @@ export function DanceStage({
         setLocalAiChoreo(record);
         onSaveAiChoreo?.(baseSong.id, record);
         if (switchToVideo && record.youtubeVideoId) {
-          setStageSource('youtube');
+          setManualYoutubeId(record.youtubeVideoId);
+          setShowYtPicker(false);
         }
         await new Promise((r) => window.setTimeout(r, aiRes.fromCache ? 480 : 280));
       } finally {
@@ -1050,7 +1124,7 @@ export function DanceStage({
         if (localMediaTypeRef.current && localMediaRef.current && !localMediaRef.current.paused) {
           if (localMediaRef.current.playbackRate !== rate) localMediaRef.current.playbackRate = rate;
           elapsed = localMediaRef.current.currentTime;
-        } else if (stageSourceRef.current !== 'coach' && ytPlayerRef.current) {
+        } else if (ytPlayerRef.current) {
           try {
             captureYtDuration(ytPlayerRef.current.getDuration?.());
             ytState = ytPlayerRef.current.getPlayerState?.();
@@ -1089,7 +1163,6 @@ export function DanceStage({
         }
 
         const drivenByYouTube =
-          stageSourceRef.current !== 'coach' &&
           Boolean(activeYoutubeIdRef.current) &&
           (ytState === 1 || ytState === 2 || ytState === 3);
 
@@ -1850,9 +1923,7 @@ export function DanceStage({
           } ${
             isFullscreen
               ? 'h-full w-full'
-              : stageSource === 'youtube' && activeYoutubeId && localMediaType !== 'video'
-              ? 'aspect-video max-h-[62vh] w-full mx-auto'
-              : 'aspect-[3/4] sm:aspect-[16/10] lg:aspect-[16/9] max-h-[76vh] w-full mx-auto'
+              : 'aspect-video max-h-[64vh] w-full mx-auto'
           }`}
           style={{
             boxShadow:
@@ -1863,7 +1934,7 @@ export function DanceStage({
                 : undefined,
           }}
         >
-          {/* PRIMARY MAIN VIEW: Local Video OR Pure YouTube Video OR Full-Stage Coach */}
+          {/* PRIMARY MAIN VIEW: Local Video OR Pure YouTube Video (never animated doll) */}
           {localMediaType === 'video' && localMediaUrl ? (
             <video
               ref={(el) => {
@@ -1876,31 +1947,24 @@ export function DanceStage({
               onEnded={finishSong}
               className="h-full w-full object-cover"
             />
-          ) : stageSource === 'youtube' && activeYoutubeId ? (
+          ) : activeYoutubeId ? (
             <div ref={ytContainerRef} className="h-full w-full bg-black" />
           ) : (
-            <CoachCanvas
-              move={currentStep?.move ?? 'step_touch_clap'}
-              bpm={song.bpm}
-              accentColor={song.accentColor}
-              theme={song.svgTheme}
-              musicStyle={song.musicStyle}
-              customPose={currentStep?.customPose}
-              coachMode={coachMode}
-              activeDancer={activeDancer}
-              isGold={currentStep?.isGold}
-              isChorus={isChorusNow}
-              playbackRate={slowMo ? 0.75 : 1}
-              isPlaying={phase === 'playing' || phase === 'countdown'}
-              fullStage
-              burstKey={burst.key}
-              burstColor={burst.color}
-            />
-          )}
-
-          {/* Measured bottom/top contrast scrim (keep clear when pure YouTube video is showing) */}
-          {stageSource === 'coach' && (
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060812]/82 via-transparent to-[#060812]/42" />
+            <div
+              className="h-full w-full flex items-center justify-center relative"
+              style={{
+                background: `radial-gradient(circle at 50% 40%, ${song.accentColor}26 0%, #07090D 68%)`,
+              }}
+            >
+              {song.coverImage && (
+                <img
+                  src={song.coverImage}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 h-full w-full object-cover opacity-18 blur-md"
+                />
+              )}
+            </div>
           )}
 
           {/* MINIMIZED CAMERA PiP (Top-Right Sensor Preview) */}
@@ -2211,65 +2275,82 @@ export function DanceStage({
                 </p>
                 {!localMediaName && (
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => handleSyncYouTubeAi(true)}
-                      disabled={syncingAi}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5B700]/20 border border-[#F5B700]/50 px-3 py-1.5 text-[11px] font-semibold text-[#FDE047] hover:bg-[#F5B700]/30 transition cursor-pointer disabled:opacity-60"
-                    >
-                      {syncingAi ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : localAiChoreo ? (
-                        <Sparkles size={13} />
-                      ) : (
-                        <Youtube size={13} />
-                      )}
-                      {syncingAi
-                        ? 'IA analisando YouTube...'
-                        : localAiChoreo
-                        ? `IA pronta · ${localAiChoreo.bpm} BPM (${localAiChoreo.steps.length} passos)`
-                        : 'Sincronizar YouTube + IA'}
-                    </button>
-
-                    {activeYoutubeId && (
-                      <button
-                        type="button"
-                        onClick={() => setStageSource((s) => (s === 'youtube' ? 'coach' : 'youtube'))}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 border border-white/20 px-3 py-1.5 text-[11px] font-medium text-[#F5F7FA] hover:bg-white/15 transition cursor-pointer"
-                      >
-                        {stageSource === 'youtube' ? <Sparkles size={12} /> : <Youtube size={12} />}
-                        {stageSource === 'youtube' ? 'Boneco IA' : 'Só vídeo YouTube'}
-                      </button>
-                    )}
-
-                    {localAiChoreo && (
-                      <span className="text-[11px] font-medium text-[#94A3B8]">
-                        {localAiChoreo.source === 'mp4_skeleton'
-                          ? 'Passos reais capturados de MP4'
-                          : localAiChoreo.videoAnalyzed
-                          ? 'Vídeo assistido pela IA'
-                          : 'Passos gerados por IA'}
-                      </span>
-                    )}
-
-                    {stageSource === 'coach' && (
-                      <button
-                        type="button"
-                        onClick={() => setPreferRealMusic((v) => !v)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-white/8 border border-white/15 px-3 py-1.5 text-[11px] font-medium text-[#E2E8F0] hover:bg-white/14 transition cursor-pointer"
-                      >
-                        <Music size={13} className={hasRealAudio && preferRealMusic ? 'text-[#10B981]' : 'text-[#94A3B8]'} />
-                        {loadingPreview
-                          ? 'Buscando música...'
-                          : hasRealAudio
-                          ? preferRealMusic
-                            ? 'Áudio real'
-                            : 'Batida synth'
-                          : 'Batida synth'}
-                      </button>
-                    )}
+                    {activeYoutubeId ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleSyncYouTubeAi(true)}
+                          disabled={syncingAi}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5B700]/20 border border-[#F5B700]/50 px-3 py-1.5 text-[11px] font-semibold text-[#FDE047] hover:bg-[#F5B700]/30 transition cursor-pointer disabled:opacity-60"
+                        >
+                          {syncingAi ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Sparkles size={13} />
+                          )}
+                          {syncingAi
+                            ? 'Sincronizando passos...'
+                            : localAiChoreo
+                            ? `Passos sincronizados (${localAiChoreo.steps.length})`
+                            : 'Sincronizar passos com IA'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowYtPicker((v) => !v)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 border border-white/20 px-3 py-1.5 text-[11px] font-medium text-[#F5F7FA] hover:bg-white/15 transition cursor-pointer"
+                        >
+                          <Youtube size={13} />
+                          {showYtPicker ? 'Fechar link' : 'Trocar vídeo'}
+                        </button>
+                      </>
+                    ) : ytSearching ? (
+                      <div className="inline-flex items-center gap-2 rounded-xl bg-white/10 border border-white/20 px-3.5 py-2 text-xs text-[#FDE047]">
+                        <Loader2 size={14} className="animate-spin" />
+                        Buscando vídeo no YouTube...
+                      </div>
+                    ) : null}
                   </div>
                 )}
+
+                {/* Inline YouTube URL picker when no video is linked yet or user wants to swap */}
+                {!localMediaName && (!activeYoutubeId || showYtPicker) && !ytSearching && (
+                  <div className="w-full max-w-md pt-1 space-y-2">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleApplyYoutubeUrl();
+                      }}
+                      className="flex flex-col sm:flex-row gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={ytInput}
+                        onChange={(e) => setYtInput(e.target.value)}
+                        placeholder="Cole o link do vídeo do YouTube..."
+                        className="flex-1 min-h-[42px] rounded-xl bg-[#0B0D12]/90 border border-white/20 px-3 text-xs text-[#F5F7FA] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#FF4D5A]"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[42px] px-4 rounded-xl bg-[#FF4D5A] text-xs font-bold text-[#0B0D12] hover:bg-[#FF636E] transition cursor-pointer whitespace-nowrap"
+                      >
+                        Abrir vídeo
+                      </button>
+                    </form>
+                    <div className="flex items-center justify-center gap-3 text-[11px]">
+                      <a
+                        href={ytSearchHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[#FDE047] hover:underline font-medium"
+                      >
+                        <Search size={12} />
+                        Buscar “{baseSong.title}” no YouTube
+                        <ExternalLink size={11} />
+                      </a>
+                    </div>
+                  </div>
+                )}
+
                 {syncingAi && (
                   <div className="w-full flex justify-center pt-1">
                     <AiSyncProgressBar
@@ -2298,14 +2379,16 @@ export function DanceStage({
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={startCountdown}
-                  className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-[#FF4D5A] px-7 py-3 text-sm font-bold text-[#0B0D12] hover:bg-[#FF636E] active:scale-[0.98] transition cursor-pointer"
-                >
-                  <Play size={18} fill="currentColor" />
-                  Começar (câmera mini)
-                </button>
+                {(activeYoutubeId || localMediaType === 'video') && (
+                  <button
+                    type="button"
+                    onClick={startCountdown}
+                    className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-[#FF4D5A] px-7 py-3 text-sm font-bold text-[#0B0D12] hover:bg-[#FF636E] active:scale-[0.98] transition cursor-pointer"
+                  >
+                    <Play size={18} fill="currentColor" />
+                    Começar (câmera mini)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -2314,7 +2397,7 @@ export function DanceStage({
                   <Film size={15} />
                   {localMediaName ? 'Trocar vídeo/MP3' : 'Carregar vídeo / MP3'}
                 </button>
-                {trackingMode !== 'tap' && (
+                {trackingMode !== 'tap' && (activeYoutubeId || localMediaType === 'video') && (
                   <button
                     type="button"
                     onClick={() => setTrackingMode('tap')}
@@ -2343,7 +2426,7 @@ export function DanceStage({
               )}
 
               <p className="text-[11px] text-[#94A3B8] max-w-sm">
-                Ao iniciar, a coreografia ocupa a tela inteira e sua câmera fica minimizada no canto.
+                Ao iniciar, apenas o vídeo do YouTube ocupa o palco e sua câmera fica minimizada no canto.
               </p>
             </div>
           )}
@@ -2691,86 +2774,7 @@ export function DanceStage({
             );
           })()}
 
-          {/* Bottom Overlay ONLY over CoachCanvas / local media so YouTube's built-in lyrics & pictograms never get covered! */}
-          {(phase === 'playing' || phase === 'countdown') && stageSource === 'coach' && (
-            <div className="absolute bottom-0 left-0 right-0 z-20 bg-gradient-to-t from-[#060812]/95 via-[#060812]/65 to-transparent pt-8 pb-2 px-3 sm:px-5 space-y-2">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-4">
-                {/* Bottom-left Floating Karaoke Lyric & Beat Pulse */}
-                <div className="pointer-events-none min-w-0 flex-1 space-y-0.5 drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
-                  <div className="flex items-center gap-2">
-                    {currentStep?.section && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#FDE047]">
-                        {currentStep.section}
-                      </span>
-                    )}
-                    <div className="flex items-center gap-1" aria-label={`Tempo ${beatIndex + 1} de 4`}>
-                      {[0, 1, 2, 3].map((b) => (
-                        <span
-                          key={b}
-                          className={`h-1.5 w-1.5 rounded-full transition-transform duration-100 ${
-                            b === beatIndex ? 'bg-[#FDE047] scale-125' : 'bg-white/30'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                  <div
-                    className={`font-display text-lg sm:text-2xl font-extrabold italic leading-tight truncate ${
-                      currentStep?.isGold ? 'text-[#FEF08A]' : 'text-white'
-                    }`}
-                  >
-                    {currentStep?.lyricHint || currentStepLabel}
-                  </div>
-                  <div className="text-[11px] font-medium text-[#E2E8F0] truncate">
-                    {currentStepLabel}
-                    {nextStepLabel ? ` · Próx: ${nextStepLabel}` : ''}
-                  </div>
-                </div>
-
-                {/* Bottom-right Authentic Sliding Pictogram Conveyor */}
-                <div className="flex items-end justify-between sm:justify-end gap-2 shrink-0">
-                  <PictogramConveyor
-                    steps={song.steps}
-                    elapsedSec={Math.max(0, elapsedSec + syncOffsetMs / 1000)}
-                    bpm={song.bpm}
-                    accentColor={song.accentColor}
-                    isPlaying={phase === 'playing'}
-                    playbackRate={slowMo ? 0.75 : 1}
-                    hasAiChoreo={Boolean(localAiChoreo)}
-                    liveMatchPct={liveMatchPct}
-                    cameraPresence={cameraPresence}
-                    compact
-                  />
-
-                  {trackingMode === 'tap' && phase === 'playing' && (
-                    <button
-                      type="button"
-                      onClick={handleTapMove}
-                      className="min-h-[44px] px-4 rounded-xl bg-[#FF4D5A] text-xs font-bold text-[#0B0D12] active:scale-95 transition cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      Bater passo
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Edge-to-edge thin progress line + timer */}
-              <div className="flex items-center gap-2.5 pt-0.5">
-                <div className="h-1.5 flex-1 rounded-full bg-white/18 overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-150 ease-linear"
-                    style={{
-                      width: `${progressPct}%`,
-                      background: `linear-gradient(90deg, ${song.accentColor}, #FDE047)`,
-                    }}
-                  />
-                </div>
-                <span className="font-mono text-[11px] font-bold text-white/90 tabular-nums shrink-0 drop-shadow">
-                  {formatDuration(elapsedSec)} / {formatDuration(effectiveDuration)}
-                </span>
-              </div>
-            </div>
-          )}
+          {/* Bottom bar kept strictly below the YouTube video so built-in lyrics & pictograms never get covered */}
         </div>
 
         {/* Live Multiplayer 6-Player Leaderboard Rail */}
@@ -2820,8 +2824,8 @@ export function DanceStage({
         )}
       </div>
 
-      {/* Unobstructed Cue + Conveyor Strip BELOW video when YouTube / Split video is visible */}
-      {(phase === 'playing' || phase === 'countdown') && stageSource !== 'coach' && (
+      {/* Unobstructed Cue + Conveyor Strip BELOW YouTube video */}
+      {(phase === 'playing' || phase === 'countdown') && (
         <div className="rounded-2xl bg-[#121620] border border-white/10 px-3.5 py-3 space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1 space-y-0.5">
@@ -2861,15 +2865,6 @@ export function DanceStage({
                       >
                         <Sparkles size={11} />
                         Sincronizar IA
-                      </button>
-                    )}
-                    {activeYoutubeId && (
-                      <button
-                        type="button"
-                        onClick={() => setStageSource((s) => (s === 'youtube' ? 'coach' : 'youtube'))}
-                        className="rounded-lg bg-white/8 border border-white/15 px-2.5 py-1 text-[10px] font-semibold text-[#F5F7FA] hover:bg-white/14 cursor-pointer"
-                      >
-                        {stageSource === 'youtube' ? 'Boneco IA' : 'Só vídeo'}
                       </button>
                     )}
                   </div>
@@ -2937,27 +2932,7 @@ export function DanceStage({
         </div>
       )}
 
-      {/* Current move instruction strip for pure Coach full-stage mode */}
-      {phase === 'playing' && stageSource === 'coach' && (
-        <div className="rounded-xl bg-[#121620] border border-white/10 px-4 py-3 flex items-center justify-between gap-3">
-          <div className="text-sm text-[#F5F7FA]">
-            {currentStep?.lyricHint && (
-              <span className="font-semibold text-[#FDE047]">“{currentStep.lyricHint}” · </span>
-            )}
-            <span className="font-semibold">{currentStepLabel}:</span>{' '}
-            <span className="text-[#CBD5E1]">{currentStepTip}</span>
-          </div>
-          {trackingMode === 'tap' && (
-            <button
-              type="button"
-              onClick={handleTapMove}
-              className="min-h-[40px] px-4 rounded-xl bg-[#FF4D5A] text-xs font-bold text-[#0B0D12] cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Bater ritmo
-            </button>
-          )}
-        </div>
-      )}
+
     </div>
   );
 }
