@@ -124,10 +124,7 @@ async function fetchYouTubeOembed(videoId: string): Promise<YouTubeVideoMeta | n
       videoId,
       title: typeof json.title === 'string' && json.title.trim() ? json.title.trim() : 'Vídeo do YouTube',
       author: typeof json.author_name === 'string' && json.author_name.trim() ? json.author_name.trim() : 'YouTube',
-      thumbnailUrl:
-        typeof json.thumbnail_url === 'string' && json.thumbnail_url.startsWith('https://')
-          ? json.thumbnail_url
-          : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      thumbnailUrl: `/api/youtube/thumb/${videoId}`,
       watchUrl,
     };
 
@@ -569,14 +566,135 @@ async function startServer() {
     return '';
   };
 
-  const pickBestThumbnail = (videoId: string, thumbs?: Array<{ url?: string; width?: number }>): string => {
-    if (Array.isArray(thumbs) && thumbs.length > 0) {
-      const sorted = [...thumbs]
-        .filter((t): t is { url: string; width?: number } => typeof t?.url === 'string' && t.url.startsWith('https://'))
-        .sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
-      if (sorted[0]?.url) return sorted[0].url;
+  // Same-origin YouTube thumbnail proxy so covers always load regardless of CDN/referrer/CSP blocks
+  const ytThumbCache = new Map<string, { expiresAt: number; contentType: string; data: Buffer }>();
+
+  app.get('/api/youtube/thumb/:videoId', async (req, res) => {
+    const videoId = typeof req.params.videoId === 'string' ? req.params.videoId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      res.status(400).end();
+      return;
     }
-    return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+    const now = Date.now();
+    const cached = ytThumbCache.get(videoId);
+    if (cached && cached.expiresAt > now) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.data);
+      return;
+    }
+
+    const candidates = [
+      `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
+      `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+    ];
+
+    for (const url of candidates) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        const imgRes = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeout);
+        if (!imgRes.ok) continue;
+        const ct = imgRes.headers.get('content-type') || 'image/jpeg';
+        if (!ct.startsWith('image/')) continue;
+        const buf = Buffer.from(await imgRes.arrayBuffer());
+        if (buf.length < 500) continue;
+        if (ytThumbCache.size > 250) {
+          const oldestKey = ytThumbCache.keys().next().value;
+          if (oldestKey) ytThumbCache.delete(oldestKey);
+        }
+        ytThumbCache.set(videoId, { expiresAt: now + 60 * 60 * 1000, contentType: ct, data: buf });
+        res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(buf);
+        return;
+      } catch {
+        // Try next candidate
+      }
+    }
+    res.status(404).end();
+  });
+
+  // Strict allowlisted proxy for YouTube artist avatars & banners
+  const ALLOWED_YT_IMG_HOSTS = new Set([
+    'yt3.ggpht.com',
+    'yt3.googleusercontent.com',
+    'i.ytimg.com',
+    'img.youtube.com',
+  ]);
+  const ytAvatarCache = new Map<string, { expiresAt: number; contentType: string; data: Buffer }>();
+
+  app.get('/api/youtube/avatar', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).end();
+      return;
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_YT_IMG_HOSTS.has(parsed.hostname)) {
+      res.status(403).end();
+      return;
+    }
+
+    const now = Date.now();
+    const cached = ytAvatarCache.get(parsed.href);
+    if (cached && cached.expiresAt > now) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.data);
+      return;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const imgRes = await fetch(parsed.href, { signal: controller.signal });
+      clearTimeout(timeout);
+      if (!imgRes.ok) {
+        res.status(404).end();
+        return;
+      }
+      const ct = imgRes.headers.get('content-type') || 'image/jpeg';
+      if (!ct.startsWith('image/')) {
+        res.status(403).end();
+        return;
+      }
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      if (buf.length > 2 * 1024 * 1024) {
+        res.status(413).end();
+        return;
+      }
+      if (ytAvatarCache.size > 120) {
+        const oldestKey = ytAvatarCache.keys().next().value;
+        if (oldestKey) ytAvatarCache.delete(oldestKey);
+      }
+      ytAvatarCache.set(parsed.href, { expiresAt: now + 60 * 60 * 1000, contentType: ct, data: buf });
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(buf);
+    } catch {
+      res.status(502).end();
+    }
+  });
+
+  const pickBestThumbnail = (videoId: string): string => {
+    return `/api/youtube/thumb/${videoId}`;
+  };
+
+  const proxyArtistImg = (url?: string): string | undefined => {
+    if (!url || !url.startsWith('https://')) return undefined;
+    try {
+      const parsed = new URL(url);
+      if (!ALLOWED_YT_IMG_HOSTS.has(parsed.hostname)) return undefined;
+      return `/api/youtube/avatar?url=${encodeURIComponent(parsed.href)}`;
+    } catch {
+      return undefined;
+    }
   };
 
   const extractVideosFromTree = (root: unknown, seenIds: Set<string>): YouTubeVideoMeta[] => {
@@ -619,7 +737,7 @@ async function startServer() {
             videoId: vid,
             title,
             author,
-            thumbnailUrl: pickBestThumbnail(vid, vr.thumbnail?.thumbnails),
+            thumbnailUrl: pickBestThumbnail(vid),
             watchUrl: `https://www.youtube.com/watch?v=${vid}`,
             durationSec: parseDurationText(durationText),
             durationText,
@@ -699,8 +817,8 @@ async function startServer() {
             name,
             handle,
             metaText: metaParts.length > 0 ? metaParts.join(' · ') : undefined,
-            avatarUrl: avatarMatch?.[0],
-            bannerUrl: bannerMatch?.[0],
+            avatarUrl: proxyArtistImg(avatarMatch?.[0]),
+            bannerUrl: proxyArtistImg(bannerMatch?.[0]),
           };
         }
       }
@@ -723,7 +841,7 @@ async function startServer() {
           const vids = getRunsText(cr.videoCountText);
           return {
             name,
-            avatarUrl: avatarUrl && avatarUrl.startsWith('https://') ? avatarUrl : undefined,
+            avatarUrl: proxyArtistImg(avatarUrl),
             metaText: [subs, vids].filter(Boolean).join(' · ') || undefined,
           };
         }

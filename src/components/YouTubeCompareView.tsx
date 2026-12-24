@@ -1363,16 +1363,18 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
                       onClick={() => openYouTubeVideo(vid)}
                       className="group text-left rounded-xl bg-[#0B0D12] border border-white/10 overflow-hidden hover:border-[#FF4D5A]/60 transition cursor-pointer flex flex-col"
                     >
-                      <div className="aspect-video bg-black overflow-hidden relative">
+                      <div className="aspect-video bg-gradient-to-br from-[#23192D] via-[#151A26] to-[#0B0D12] overflow-hidden relative">
                         <img
-                          src={vid.thumbnailUrl || `https://i.ytimg.com/vi/${vid.videoId}/hqdefault.jpg`}
+                          src={vid.thumbnailUrl || `/api/youtube/thumb/${vid.videoId}`}
                           alt={vid.title}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
                           onError={(e) => {
-                            const fallback = `https://i.ytimg.com/vi/${vid.videoId}/hqdefault.jpg`;
-                            if (e.currentTarget.src !== fallback) {
-                              e.currentTarget.src = fallback;
+                            const img = e.currentTarget;
+                            const direct = `https://i.ytimg.com/vi/${vid.videoId}/hqdefault.jpg`;
+                            if (!img.dataset.triedDirect) {
+                              img.dataset.triedDirect = '1';
+                              img.src = direct;
+                            } else {
+                              img.style.display = 'none';
                             }
                           }}
                           className="h-full w-full object-cover group-hover:scale-[1.03] transition"

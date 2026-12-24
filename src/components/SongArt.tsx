@@ -9,16 +9,34 @@ interface SongArtProps {
 
 export function SongArt({ song, className = '', compact = false }: SongArtProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [triedDirect, setTriedDirect] = useState(false);
 
-  if (song.coverImage && !imgFailed) {
+  const isStaticHost =
+    typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+  const shouldProxyYt =
+    !isStaticHost &&
+    Boolean(song.youtubeVideoId) &&
+    Boolean(song.coverImage && song.coverImage.includes('ytimg.com'));
+  const resolvedSrc =
+    shouldProxyYt && !triedDirect
+      ? `/api/youtube/thumb/${song.youtubeVideoId}`
+      : song.coverImage;
+
+  if (resolvedSrc && !imgFailed) {
     return (
       <div className={`relative overflow-hidden bg-[#171C28] ${className}`}>
         <img
-          src={song.coverImage}
+          src={resolvedSrc}
           alt={`Capa da música ${song.title}`}
           referrerPolicy="no-referrer"
           loading="lazy"
-          onError={() => setImgFailed(true)}
+          onError={() => {
+            if (shouldProxyYt && !triedDirect && song.coverImage) {
+              setTriedDirect(true);
+            } else {
+              setImgFailed(true);
+            }
+          }}
           className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
         />
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0B0D12]/80 via-[#0B0D12]/15 to-transparent" />

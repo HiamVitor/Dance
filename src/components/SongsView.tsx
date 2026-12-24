@@ -533,16 +533,18 @@ export function SongsView({
                   onClick={() => handleDanceYouTubeVideo(video)}
                   className="group text-left rounded-xl overflow-hidden bg-[#0B0D12] border border-white/10 hover:border-[#FF4D5A] transition cursor-pointer flex flex-col"
                 >
-                  <div className="relative aspect-video w-full overflow-hidden bg-black">
+                  <div className="relative aspect-video w-full overflow-hidden bg-gradient-to-br from-[#23192D] via-[#151A26] to-[#0B0D12]">
                     <img
-                      src={video.thumbnailUrl || `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`}
+                      src={video.thumbnailUrl || `/api/youtube/thumb/${video.videoId}`}
                       alt={video.title}
-                      referrerPolicy="no-referrer"
-                      loading="lazy"
                       onError={(e) => {
-                        const fallback = `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`;
-                        if (e.currentTarget.src !== fallback) {
-                          e.currentTarget.src = fallback;
+                        const img = e.currentTarget;
+                        const direct = `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`;
+                        if (!img.dataset.triedDirect) {
+                          img.dataset.triedDirect = '1';
+                          img.src = direct;
+                        } else {
+                          img.style.display = 'none';
                         }
                       }}
                       className="h-full w-full object-cover group-hover:scale-[1.03] transition"
