@@ -1,0 +1,10 @@
+{
+  "name": "Remix PocketDance Motion",
+  "description": "A mobile web app enabling full-body motion tracking dance battles for up to six players using device cameras.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
