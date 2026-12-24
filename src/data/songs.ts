@@ -6,6 +6,11 @@ import {
   SECONDARY_PALETTE,
   SVG_THEMES,
 } from './justDanceCatalog';
+import heroDanceStageImg from '../assets/images/hero_dance_stage_1797809899631.jpg';
+import songFogoImg from '../assets/images/song_fogo_1797809900020.jpg';
+import songMeianoiteImg from '../assets/images/song_meianoite_1797809899991.jpg';
+import songUrbanoImg from '../assets/images/song_urbano_1797809902865.jpg';
+import songVeraoImg from '../assets/images/song_verao_1797809900487.jpg';
 export { MOVE_DEFINITIONS } from './moves';
 
 export const AVATAR_COLORS = [
@@ -31,10 +36,10 @@ export const AVATAR_ICONS = [
 export const QUICK_REACTIONS = ['Mandou bem!', 'Bora!', 'Uau!', 'Fogo!'] as const;
 
 const COVER_BY_STYLE: Record<RawSongEntry[8], string | undefined> = {
-  tropical: '/src/assets/images/song_verao_1797809900487.jpg',
-  funk: '/src/assets/images/song_meianoite_1797809899991.jpg',
-  disco: '/src/assets/images/song_fogo_1797809900020.jpg',
-  hiphop: '/src/assets/images/song_urbano_1797809902865.jpg',
+  tropical: songVeraoImg,
+  funk: songMeianoiteImg,
+  disco: songFogoImg,
+  hiphop: songUrbanoImg,
   samba: undefined,
   synth: undefined,
 };
@@ -400,7 +405,7 @@ export const SONGS: Song[] = RAW_JUST_DANCE_SONGS.map((entry, idx) => {
   };
 });
 
-export const HERO_IMAGE = '/src/assets/images/hero_dance_stage_1797809899631.jpg';
+export const HERO_IMAGE = heroDanceStageImg;
 
 export function getSongById(id: string): Song {
   return SONGS.find((s) => s.id === id) ?? SONGS[0];
