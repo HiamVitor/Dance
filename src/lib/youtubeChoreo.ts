@@ -551,3 +551,18 @@ export function buildCustomSongFromYouTube(
     steps: ai.steps,
   };
 }
+
+export function buildQuickYouTubeSong(video: YouTubeVideoMeta): {
+  song: Song;
+  aiRecord: AiChoreoRecord;
+} {
+  const aiRecord = buildLocalFallbackChoreo({
+    videoId: video.videoId,
+    title: video.title,
+    author: video.author,
+    durationSec: 180,
+    thumbnailUrl: video.thumbnailUrl,
+  });
+  const song = buildCustomSongFromYouTube(video, aiRecord, 180);
+  return { song, aiRecord };
+}

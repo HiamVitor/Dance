@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
+  ExternalLink,
   Flame,
   Heart,
   Loader2,
@@ -14,10 +15,18 @@ import {
   Users,
   Volume2,
   X,
+  Youtube,
 } from 'lucide-react';
 import { formatDuration, HERO_IMAGE, SONGS } from '../data/songs';
+import { searchPresetYouTubeSongs } from '../data/youtubePresets';
 import { exportChoreoJson, parseImportedChoreo } from '../lib/shareCard';
 import { fetchTrackPreview } from '../lib/trackPreview';
+import {
+  buildQuickYouTubeSong,
+  extractYouTubeIdClient,
+  resolveYouTubeOEmbedClient,
+  YouTubeVideoMeta,
+} from '../lib/youtubeChoreo';
 import { AiChoreoRecord, Difficulty, EditionGroup, Song, SongRecord } from '../types/game';
 import { SongArt } from './SongArt';
 
@@ -69,6 +78,10 @@ export function SongsView({
   const [previewSongId, setPreviewSongId] = useState<string | null>(null);
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [ytQuery, setYtQuery] = useState('');
+  const [ytSearching, setYtSearching] = useState(false);
+  const [ytResults, setYtResults] = useState<YouTubeVideoMeta[]>([]);
+  const [ytSearchNote, setYtSearchNote] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -177,6 +190,63 @@ export function SongsView({
     }
   };
 
+  const handleDanceYouTubeVideo = (video: YouTubeVideoMeta) => {
+    const { song, aiRecord } = buildQuickYouTubeSong(video);
+    onImportCustomSong?.(song, aiRecord);
+    onPlaySong(song);
+  };
+
+  const handleYouTubeSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = ytQuery.trim();
+    if (!raw) return;
+    setYtSearchNote(null);
+    setYtSearching(true);
+    try {
+      // Direct URL or 11-char YouTube ID → resolve and dance immediately
+      if (extractYouTubeIdClient(raw)) {
+        const video = await resolveYouTubeOEmbedClient(raw);
+        if (video) {
+          handleDanceYouTubeVideo(video);
+          return;
+        }
+      }
+
+      const isGithub = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+      if (!isGithub) {
+        try {
+          const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(raw)}`);
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const data = (await res.json()) as { ok: boolean; results?: YouTubeVideoMeta[] };
+            if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
+              setYtResults(data.results);
+              return;
+            }
+          }
+        } catch {
+          // Fall back to verified presets
+        }
+      }
+
+      const presetMatches = searchPresetYouTubeSongs(raw, 8).map((p) => ({
+        videoId: p.videoId,
+        title: p.title,
+        author: p.artist,
+        thumbnailUrl: p.thumbnailUrl,
+        watchUrl: p.watchUrl,
+      }));
+      setYtResults(presetMatches);
+      if (presetMatches.length === 0) {
+        setYtSearchNote('Não achamos na lista pronta. Clique em "Abrir no YouTube", copie o link da dança e cole aqui!');
+      } else if (isGithub) {
+        setYtSearchNote('Mostrando vídeos verificados prontos para dançar. Para qualquer outra música, clique em "Abrir no YouTube" e cole o link aqui.');
+      }
+    } finally {
+      setYtSearching(false);
+    }
+  };
+
   const visibleSongs = filteredSongs.slice(0, visibleCount);
   const hasMore = visibleCount < filteredSongs.length;
 
@@ -248,6 +318,104 @@ export function SongsView({
             </div>
           </div>
         </div>
+      </section>
+
+      {/* YouTube Search to Dance */}
+      <section className="rounded-2xl bg-[#121620] border border-white/10 p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Youtube size={20} className="text-[#FF4D5A] shrink-0" />
+            <div>
+              <h2 className="text-base sm:text-lg font-bold text-[#F5F7FA]">
+                Pesquisar música no YouTube para dançar
+              </h2>
+              <p className="text-xs text-[#94A3B8]">
+                Digite o nome da música ou cole qualquer link do YouTube para abrir direto no palco.
+              </p>
+            </div>
+          </div>
+          <a
+            href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
+              `${ytQuery.trim() || 'just dance choreography'} just dance`
+            )}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[38px] px-3 rounded-xl bg-white/6 border border-white/12 text-xs font-medium text-[#CBD5E1] hover:text-[#F5F7FA] hover:bg-white/12 inline-flex items-center gap-1.5 transition whitespace-nowrap self-start sm:self-center"
+          >
+            <ExternalLink size={13} />
+            Abrir no YouTube
+          </a>
+        </div>
+
+        <form onSubmit={handleYouTubeSearchSubmit} className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B]" />
+            <input
+              type="text"
+              value={ytQuery}
+              onChange={(e) => setYtQuery(e.target.value)}
+              placeholder="Ex.: Blinding Lights, Anitta, ou cole https://youtube.com/watch?v=..."
+              aria-label="Pesquisar música no YouTube ou colar link"
+              className="min-h-[46px] w-full rounded-xl bg-[#0B0D12] border border-white/15 pl-10 pr-9 text-sm text-[#F5F7FA] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF4D5A]"
+            />
+            {ytQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setYtQuery('');
+                  setYtResults([]);
+                  setYtSearchNote(null);
+                }}
+                aria-label="Limpar busca do YouTube"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-white cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
+          <button
+            type="submit"
+            disabled={ytSearching || !ytQuery.trim()}
+            className="min-h-[46px] px-5 rounded-xl bg-[#FF4D5A] text-sm font-semibold text-[#0B0D12] hover:bg-[#FF636E] disabled:opacity-50 inline-flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+          >
+            {ytSearching ? <Loader2 size={15} className="animate-spin" /> : <Play size={14} fill="currentColor" />}
+            {extractYouTubeIdClient(ytQuery.trim()) ? 'Dançar link' : 'Buscar'}
+          </button>
+        </form>
+
+        {ytSearchNote && (
+          <p className="text-xs text-[#94A3B8]">{ytSearchNote}</p>
+        )}
+
+        {ytResults.length > 0 && (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+            {ytResults.map((video) => (
+              <button
+                key={video.videoId}
+                type="button"
+                onClick={() => handleDanceYouTubeVideo(video)}
+                className="group text-left rounded-xl overflow-hidden bg-[#0B0D12] border border-white/10 hover:border-[#FF4D5A] transition cursor-pointer flex flex-col"
+              >
+                <div className="relative aspect-video w-full overflow-hidden bg-black">
+                  <img
+                    src={video.thumbnailUrl}
+                    alt={video.title}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover group-hover:scale-[1.03] transition"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+                  <span className="absolute bottom-2 right-2 h-8 w-8 rounded-full bg-[#FF4D5A] text-[#0B0D12] flex items-center justify-center">
+                    <Play size={13} fill="currentColor" />
+                  </span>
+                </div>
+                <div className="p-2.5 space-y-0.5">
+                  <div className="text-xs font-semibold text-[#F5F7FA] truncate">{video.title}</div>
+                  <div className="text-[11px] text-[#94A3B8] truncate">{video.author}</div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Sweat Playlists & Import Row */}

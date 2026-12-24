@@ -58,6 +58,45 @@ const PRESET_BY_TITLE_ARTIST: Record<string, string> = {
   'sua cara|major lazer ft anitta pabllo': 'KJpRSECmj94',
 };
 
+export interface PresetYouTubeSong {
+  videoId: string;
+  title: string;
+  artist: string;
+  thumbnailUrl: string;
+  watchUrl: string;
+}
+
+function toTitleCase(input: string): string {
+  return input
+    .split(' ')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+export const PRESET_SONGS_LIST: PresetYouTubeSong[] = Object.entries(PRESET_BY_TITLE_ARTIST).map(
+  ([key, videoId]) => {
+    const [rawTitle, rawArtist] = key.split('|');
+    return {
+      videoId,
+      title: toTitleCase(rawTitle || videoId),
+      artist: toTitleCase(rawArtist || 'Just Dance'),
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      watchUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    };
+  }
+);
+
+export function searchPresetYouTubeSongs(query: string, maxResults = 8): PresetYouTubeSong[] {
+  const q = normalize(query);
+  if (!q) return PRESET_SONGS_LIST.slice(0, maxResults);
+  const terms = q.split(' ').filter(Boolean);
+  return PRESET_SONGS_LIST.filter((song) => {
+    const haystack = normalize(`${song.title} ${song.artist}`);
+    return terms.every((t) => haystack.includes(t));
+  }).slice(0, maxResults);
+}
+
 export function getPresetYouTubeId(title: string, artist: string): string | undefined {
   const key = `${normalize(title)}|${normalize(artist)}`;
   return PRESET_BY_TITLE_ARTIST[key];

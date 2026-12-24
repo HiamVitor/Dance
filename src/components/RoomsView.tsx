@@ -20,12 +20,18 @@ import { SongArt } from './SongArt';
 interface RoomsViewProps {
   profile: PlayerProfile;
   connected: boolean;
+  authReady?: boolean;
+  signingIn?: boolean;
+  needsSignIn?: boolean;
+  userEmail?: string | null;
   room: RoomState | null;
   error: string | null;
   publicRooms: PublicRoomSummary[];
   loadingRooms: boolean;
   defaultSong: Song;
   customSongs?: Song[];
+  onSignInGoogle?: () => void;
+  onSignOut?: () => void;
   onClearError: () => void;
   onRefreshPublicRooms: () => void;
   onCreateRoom: (songId: string, isPublic: boolean, customSong?: Song | null) => void;
@@ -42,12 +48,18 @@ interface RoomsViewProps {
 export function RoomsView({
   profile,
   connected,
+  authReady = true,
+  signingIn = false,
+  needsSignIn = false,
+  userEmail = null,
   room,
   error,
   publicRooms,
   loadingRooms,
   defaultSong,
   customSongs = [],
+  onSignInGoogle,
+  onSignOut,
   onClearError,
   onRefreshPublicRooms,
   onCreateRoom,
@@ -91,7 +103,7 @@ export function RoomsView({
 
   const handleCopy = async (mode: 'code' | 'link') => {
     if (!room) return;
-    const shareUrl = `${window.location.origin}/?sala=${encodeURIComponent(room.code)}`;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?sala=${encodeURIComponent(room.code)}`;
     const text = mode === 'code' ? room.code : shareUrl;
     try {
       await navigator.clipboard.writeText(text);
@@ -104,7 +116,7 @@ export function RoomsView({
 
   const handleNativeShare = async () => {
     if (!room) return;
-    const shareUrl = `${window.location.origin}/?sala=${encodeURIComponent(room.code)}`;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?sala=${encodeURIComponent(room.code)}`;
     if (navigator.share) {
       try {
         await navigator.share({
@@ -214,13 +226,17 @@ export function RoomsView({
                   Ranking final · {selectedSong.title}
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={onBackToLobby}
-                className="min-h-[44px] px-4 rounded-xl bg-[#F5F7FA] text-[#0B0D12] text-xs font-semibold hover:bg-white transition cursor-pointer whitespace-nowrap"
-              >
-                Voltar para escolher música
-              </button>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={onBackToLobby}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#F5F7FA] text-[#0B0D12] text-xs font-semibold hover:bg-white transition cursor-pointer whitespace-nowrap"
+                >
+                  Voltar para escolher música
+                </button>
+              ) : (
+                <span className="text-xs text-[#94A3B8]">Aguardando o anfitrião escolher a próxima música</span>
+              )}
             </div>
             <div className="divide-y divide-white/8">
               {podiumOrder.map((p, idx) => (
@@ -447,14 +463,58 @@ export function RoomsView({
             Crie uma sala com código ou entre em uma sala existente para disputar o ranking ao vivo.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs text-[#94A3B8] shrink-0">
-          <span
-            className={`inline-block h-2 w-2 rounded-full ${connected ? 'bg-[#10B981]' : 'bg-[#F5B700]'}`}
-            aria-hidden="true"
-          />
-          <span>{connected ? 'Servidor conectado' : 'Conectando...'}</span>
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
+            <span
+              className={`inline-block h-2 w-2 rounded-full ${
+                connected ? 'bg-[#10B981]' : authReady ? 'bg-[#F5B700]' : 'bg-[#64748B]'
+              }`}
+              aria-hidden="true"
+            />
+            <span>
+              {connected
+                ? userEmail
+                  ? `Conectado (${userEmail})`
+                  : 'Salas online ativas'
+                : authReady
+                ? 'Login necessário'
+                : 'Conectando...'}
+            </span>
+          </div>
+          {connected && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="min-h-[34px] px-3 rounded-lg bg-white/6 border border-white/10 text-[11px] font-medium text-[#CBD5E1] hover:text-[#F5F7FA] hover:bg-white/12 transition cursor-pointer whitespace-nowrap"
+            >
+              Sair
+            </button>
+          )}
         </div>
       </div>
+
+      {needsSignIn && (
+        <div className="rounded-2xl bg-[#121620] border border-[#FF4D5A]/30 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-[#F5F7FA]">
+              Entre com sua conta Google para usar as salas
+            </h2>
+            <p className="text-xs sm:text-sm text-[#94A3B8] leading-relaxed">
+              As salas multiplayer agora usam Firebase Firestore em tempo real — funcionam no GitHub Pages e sincronizam até 6 jogadores. O modo solo continua livre sem login.
+            </p>
+          </div>
+          {onSignInGoogle && (
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={onSignInGoogle}
+              className="min-h-[46px] px-5 rounded-xl bg-[#F5F7FA] text-[#0B0D12] text-sm font-semibold hover:bg-white disabled:opacity-60 transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {signingIn ? 'Entrando...' : 'Entrar com Google'}
+            </button>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl bg-[#FF4D5A]/15 border border-[#FF4D5A]/30 px-4 py-3 text-sm text-[#FFB3B9] flex items-center justify-between gap-4">

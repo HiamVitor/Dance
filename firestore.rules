@@ -1,0 +1,329 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string
+        && code.size() == 7
+        && code.matches('^JD-[0-9]{4}$');
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data)
+        || data[key] == null
+        || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, key) {
+      return !(key in data)
+        || data[key] == null
+        || (data[key] is number && data[key] >= 0);
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll([
+          'code',
+          'hostId',
+          'hostName',
+          'isPublic',
+          'selectedSongId',
+          'phase',
+          'maxPlayers',
+          'playerCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code',
+          'hostId',
+          'hostName',
+          'isPublic',
+          'selectedSongId',
+          'selectedSongTitle',
+          'selectedSongArtist',
+          'selectedSongYoutubeId',
+          'phase',
+          'countdownStartAt',
+          'gameStartAt',
+          'maxPlayers',
+          'playerCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidRoomCode(data.code)
+        && isValidId(data.hostId)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 24
+        && data.isPublic is bool
+        && data.selectedSongId is string && data.selectedSongId.size() >= 1 && data.selectedSongId.size() <= 128
+        && isValidOptionalString(data, 'selectedSongTitle', 120)
+        && isValidOptionalString(data, 'selectedSongArtist', 120)
+        && isValidOptionalString(data, 'selectedSongYoutubeId', 20)
+        && data.phase in ['lobby', 'countdown', 'playing', 'results']
+        && isValidOptionalNumber(data, 'countdownStartAt')
+        && isValidOptionalNumber(data, 'gameStartAt')
+        && data.maxPlayers is number && data.maxPlayers == 6
+        && data.playerCount is number && data.playerCount >= 0 && data.playerCount <= 6
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhaseTransition(oldPhase, newPhase) {
+      return oldPhase == newPhase
+        || (oldPhase == 'lobby' && newPhase == 'countdown')
+        || (oldPhase == 'countdown' && (newPhase == 'playing' || newPhase == 'lobby'))
+        || (oldPhase == 'playing' && (newPhase == 'results' || newPhase == 'lobby'))
+        || (oldPhase == 'results' && (newPhase == 'lobby' || newPhase == 'countdown'));
+    }
+
+    function isValidPlayer(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'color',
+          'avatarIcon',
+          'isHost',
+          'ready',
+          'connected',
+          'score',
+          'combo',
+          'maxCombo',
+          'stars',
+          'perfects',
+          'supers',
+          'goods',
+          'oks',
+          'misses',
+          'lastJudgment',
+          'finished',
+          'lastUpdated'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'color',
+          'avatarIcon',
+          'isHost',
+          'ready',
+          'connected',
+          'score',
+          'combo',
+          'maxCombo',
+          'stars',
+          'perfects',
+          'supers',
+          'goods',
+          'oks',
+          'misses',
+          'lastJudgment',
+          'finished',
+          'lastUpdated'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && data.color is string && data.color.size() >= 4 && data.color.size() <= 16
+        && data.avatarIcon is string && data.avatarIcon.size() >= 1 && data.avatarIcon.size() <= 24
+        && data.isHost is bool
+        && data.ready is bool
+        && data.connected is bool
+        && data.score is number && data.score >= 0 && data.score <= 250000
+        && data.combo is number && data.combo >= 0 && data.combo <= 2000
+        && data.maxCombo is number && data.maxCombo >= 0 && data.maxCombo <= 2000
+        && data.stars is number && data.stars >= 0 && data.stars <= 7
+        && data.perfects is number && data.perfects >= 0 && data.perfects <= 2000
+        && data.supers is number && data.supers >= 0 && data.supers <= 2000
+        && data.goods is number && data.goods >= 0 && data.goods <= 2000
+        && data.oks is number && data.oks >= 0 && data.oks <= 2000
+        && data.misses is number && data.misses >= 0 && data.misses <= 2000
+        && (data.lastJudgment == null || (data.lastJudgment is string && data.lastJudgment.size() <= 20))
+        && data.finished is bool
+        && data.lastUpdated is number && data.lastUpdated >= 0;
+    }
+
+    function isValidReaction(data) {
+      return data.keys().hasAll([
+          'id',
+          'playerId',
+          'playerName',
+          'playerColor',
+          'text',
+          'timestamp',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'playerId',
+          'playerName',
+          'playerColor',
+          'text',
+          'timestamp',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.playerId)
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 24
+        && data.playerColor is string && data.playerColor.size() >= 4 && data.playerColor.size() <= 16
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 60
+        && data.timestamp is number && data.timestamp >= 0
+        && data.createdAt is timestamp;
+    }
+
+    match /rooms/{roomCode} {
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming())
+        && incoming().code == roomCode
+        && incoming().hostId == request.auth.uid
+        && incoming().phase == 'lobby'
+        && incoming().maxPlayers == 6
+        && incoming().playerCount == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming())
+        && incoming().code == existing().code
+        && incoming().hostId == existing().hostId
+        && incoming().maxPlayers == existing().maxPlayers
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isValidPhaseTransition(existing().phase, incoming().phase)
+        && (
+          // Action: host manages song, phase, or room count
+          (existing().hostId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hostName',
+              'isPublic',
+              'selectedSongId',
+              'selectedSongTitle',
+              'selectedSongArtist',
+              'selectedSongYoutubeId',
+              'phase',
+              'countdownStartAt',
+              'gameStartAt',
+              'playerCount',
+              'updatedAt'
+            ]))
+          ||
+          // Action: participant updates playerCount by ±1 when joining or leaving
+          ((incoming().playerCount == existing().playerCount + 1
+              || incoming().playerCount == existing().playerCount - 1)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'playerCount',
+              'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && existing().hostId == request.auth.uid;
+
+      match /players/{playerId} {
+        allow get: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode));
+
+        allow list: if isSignedIn()
+          && exists(/databases/$(database)/documents/rooms/$(roomCode));
+
+        allow create: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidPlayer(incoming())
+          && incoming().id == request.auth.uid
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+          && incoming().isHost == (getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.hostId == request.auth.uid);
+
+        allow update: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidPlayer(incoming())
+          && incoming().id == existing().id
+          && incoming().isHost == existing().isHost
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'color',
+            'avatarIcon',
+            'ready',
+            'connected',
+            'score',
+            'combo',
+            'maxCombo',
+            'stars',
+            'perfects',
+            'supers',
+            'goods',
+            'oks',
+            'misses',
+            'lastJudgment',
+            'finished',
+            'lastUpdated'
+          ]);
+
+        allow delete: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && (playerId == request.auth.uid
+            || get(/databases/$(database)/documents/rooms/$(roomCode)).data.hostId == request.auth.uid);
+      }
+
+      match /reactions/{reactionId} {
+        allow get: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(reactionId)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode));
+
+        allow list: if isSignedIn()
+          && exists(/databases/$(database)/documents/rooms/$(roomCode));
+
+        allow create: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(reactionId)
+          && isValidReaction(incoming())
+          && incoming().id == reactionId
+          && incoming().playerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomCode));
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(reactionId)
+          && (existing().playerId == request.auth.uid
+            || get(/databases/$(database)/documents/rooms/$(roomCode)).data.hostId == request.auth.uid);
+      }
+    }
+  }
+}

@@ -28,6 +28,7 @@ import {
   resolveStepPose,
 } from '../data/moves';
 import { formatDuration } from '../data/songs';
+import { searchPresetYouTubeSongs } from '../data/youtubePresets';
 import {
   createPoseLandmarker,
   drawKinectSkeleton,
@@ -381,37 +382,48 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
     }
   };
 
-  // Real YouTube search via Gemini + Google Search grounding
+  // Real YouTube search via backend API, with verified preset fallback on static hosts (GitHub Pages)
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
     if (!q) return;
     setPickerError(null);
-    if (window.location.hostname.endsWith('github.io')) {
-      setPickerError('No modo GitHub Pages, cole diretamente o link do vídeo do YouTube no campo acima.');
-      return;
-    }
     setSearching(true);
     setSearchResults([]);
+    const runPresetFallback = (note: string) => {
+      const presetMatches = searchPresetYouTubeSongs(q, 8).map((p) => ({
+        videoId: p.videoId,
+        title: p.title,
+        author: p.artist,
+        thumbnailUrl: p.thumbnailUrl,
+        watchUrl: p.watchUrl,
+      }));
+      if (presetMatches.length > 0) {
+        setSearchResults(presetMatches);
+        setPickerError(note);
+      } else {
+        setPickerError('Nenhum vídeo pronto encontrado para esse nome. Cole o link do YouTube no campo acima!');
+      }
+    };
     try {
+      if (window.location.hostname.endsWith('github.io')) {
+        runPresetFallback('Mostrando vídeos verificados. Para outras músicas, cole o link do YouTube acima!');
+        return;
+      }
       const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
       const ct = res.headers.get('content-type') || '';
       if (!res.ok || !ct.includes('application/json')) {
-        setPickerError('Busca indisponível sem servidor. Cole diretamente o link do YouTube acima!');
+        runPresetFallback('Busca online indisponível sem servidor — mostrando vídeos verificados.');
         return;
       }
       const data = (await res.json()) as { ok: boolean; results?: YouTubeVideoMeta[]; message?: string };
-      if (!data.ok) {
-        setPickerError(data.message || 'Não foi possível buscar vídeos agora.');
-        return;
-      }
-      if (!data.results || data.results.length === 0) {
-        setPickerError('Nenhum vídeo incorporável encontrado. Tente outro termo ou cole o link.');
+      if (!data.ok || !data.results || data.results.length === 0) {
+        runPresetFallback(data.message || 'Nenhum vídeo extra encontrado — mostrando sugestões verificadas.');
         return;
       }
       setSearchResults(data.results);
     } catch {
-      setPickerError('Busca indisponível sem servidor. Cole o link do YouTube diretamente acima.');
+      runPresetFallback('Busca online indisponível — mostrando vídeos verificados.');
     } finally {
       setSearching(false);
     }

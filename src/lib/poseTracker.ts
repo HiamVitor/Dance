@@ -18,23 +18,16 @@ export const SKELETON_CONNECTIONS: Array<[number, number]> = [
 
 const KEY_JOINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
-export async function createPoseLandmarker(): Promise<PoseLandmarker> {
-  let wasmFileset;
-  try {
-    wasmFileset = await FilesetResolver.forVisionTasks('/mediapipe-wasm');
-  } catch {
-    wasmFileset = await FilesetResolver.forVisionTasks(
-      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm'
-    );
-  }
+const MEDIAPIPE_WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
+const MEDIAPIPE_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
-  const modelUrl =
-    'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
-
+async function initLandmarkerWithBase(wasmBase: string): Promise<PoseLandmarker> {
+  const wasmFileset = await FilesetResolver.forVisionTasks(wasmBase);
   try {
     return await PoseLandmarker.createFromOptions(wasmFileset, {
       baseOptions: {
-        modelAssetPath: modelUrl,
+        modelAssetPath: MEDIAPIPE_MODEL_URL,
         delegate: 'GPU',
       },
       runningMode: 'VIDEO',
@@ -46,7 +39,7 @@ export async function createPoseLandmarker(): Promise<PoseLandmarker> {
   } catch {
     return await PoseLandmarker.createFromOptions(wasmFileset, {
       baseOptions: {
-        modelAssetPath: modelUrl,
+        modelAssetPath: MEDIAPIPE_MODEL_URL,
         delegate: 'CPU',
       },
       runningMode: 'VIDEO',
@@ -55,6 +48,21 @@ export async function createPoseLandmarker(): Promise<PoseLandmarker> {
       minPosePresenceConfidence: 0.45,
       minTrackingConfidence: 0.45,
     });
+  }
+}
+
+export async function createPoseLandmarker(): Promise<PoseLandmarker> {
+  const isStaticHost =
+    typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+
+  if (isStaticHost) {
+    return initLandmarkerWithBase(MEDIAPIPE_WASM_CDN);
+  }
+
+  try {
+    return await initLandmarkerWithBase('/mediapipe-wasm');
+  } catch {
+    return initLandmarkerWithBase(MEDIAPIPE_WASM_CDN);
   }
 }
 

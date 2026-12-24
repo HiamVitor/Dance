@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Disc3, User, Users, Youtube } from 'lucide-react';
 import { getSongById, SONGS } from './data/songs';
 import { useRoomSocket } from './lib/roomSocket';
@@ -29,6 +29,15 @@ export default function App() {
 
   const roomSocket = useRoomSocket(stored.profile);
   const { room } = roomSocket;
+  const pendingInviteCodeRef = useRef<string | null>(null);
+
+  const effectiveProfile = useMemo(
+    () =>
+      roomSocket.user
+        ? { ...stored.profile, id: roomSocket.user.uid }
+        : stored.profile,
+    [stored.profile, roomSocket.user]
+  );
 
   const resolveSongById = useCallback(
     (songId: string, roomCustom?: Song | null): Song => {
@@ -42,10 +51,18 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const code = params.get('sala');
-    if (code && roomSocket.connected && !room) {
-      roomSocket.joinRoom(code);
+    if (code) {
+      pendingInviteCodeRef.current = code;
       setTab('rooms');
       window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
+    const code = pendingInviteCodeRef.current;
+    if (code && roomSocket.connected && !room) {
+      pendingInviteCodeRef.current = null;
+      roomSocket.joinRoom(code);
     }
   }, [roomSocket.connected, room, roomSocket.joinRoom]);
 
@@ -104,10 +121,12 @@ export default function App() {
   const handleCreateRoomWithSong = useCallback(
     (song: Song) => {
       setActiveSong(song);
-      roomSocket.createRoom(song.id, true, song.aiGenerated ? song : null);
+      if (roomSocket.connected) {
+        roomSocket.createRoom(song.id, true, song.aiGenerated ? song : null);
+      }
       setTab('rooms');
     },
-    [roomSocket.createRoom]
+    [roomSocket.createRoom, roomSocket.connected]
   );
 
   const handleFinishMatch = useCallback(
@@ -183,7 +202,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                if (!room) {
+                if (!room && roomSocket.connected) {
                   roomSocket.createRoom(activeSong.id, true, activeSong.aiGenerated ? activeSong : null);
                 }
                 setTab('rooms');
@@ -217,7 +236,7 @@ export default function App() {
           <DanceStage
             key={activeSong.id}
             song={activeSong}
-            profile={stored.profile}
+            profile={effectiveProfile}
             room={room}
             autoStartSignal={roomAutoStartSignal}
             savedAiChoreo={stored.aiChoreos[activeSong.id]}
@@ -242,14 +261,20 @@ export default function App() {
 
         {tab === 'rooms' && (
           <RoomsView
-            profile={stored.profile}
+            profile={effectiveProfile}
             connected={roomSocket.connected}
+            authReady={roomSocket.authReady}
+            signingIn={roomSocket.signingIn}
+            needsSignIn={roomSocket.needsSignIn}
+            userEmail={roomSocket.user?.email ?? null}
             room={room}
             error={roomSocket.error}
             publicRooms={roomSocket.publicRooms}
             loadingRooms={roomSocket.loadingRooms}
             defaultSong={activeSong}
             customSongs={stored.customSongs}
+            onSignInGoogle={roomSocket.signInWithGoogle}
+            onSignOut={roomSocket.signOutUser}
             onClearError={roomSocket.clearError}
             onRefreshPublicRooms={roomSocket.fetchPublicRooms}
             onCreateRoom={roomSocket.createRoom}

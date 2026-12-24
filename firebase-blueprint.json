@@ -1,0 +1,283 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "Multiplayer dance room state supporting up to 6 players.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Unique room code (format JD-1234).",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^JD-[0-9]{4}$"
+        },
+        "hostId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display nickname of the room host.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the room appears in the public room directory."
+        },
+        "selectedSongId": {
+          "type": "string",
+          "description": "Currently selected catalog or custom song ID.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "selectedSongTitle": {
+          "type": "string",
+          "description": "Display title of the selected song.",
+          "maxLength": 120
+        },
+        "selectedSongArtist": {
+          "type": "string",
+          "description": "Display artist of the selected song.",
+          "maxLength": 120
+        },
+        "selectedSongYoutubeId": {
+          "type": "string",
+          "description": "Optional YouTube video ID for the selected song.",
+          "maxLength": 20
+        },
+        "phase": {
+          "type": "string",
+          "description": "Current lifecycle phase of the dance room.",
+          "enum": ["lobby", "countdown", "playing", "results"]
+        },
+        "countdownStartAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when countdown started, or null."
+        },
+        "gameStartAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when gameplay started, or null."
+        },
+        "maxPlayers": {
+          "type": "number",
+          "description": "Maximum allowed players (always 6)."
+        },
+        "playerCount": {
+          "type": "number",
+          "description": "Current number of players in the room (0 to 6)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was last updated."
+        }
+      },
+      "required": [
+        "code",
+        "hostId",
+        "hostName",
+        "isPublic",
+        "selectedSongId",
+        "phase",
+        "maxPlayers",
+        "playerCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "A participant in a multiplayer dance room (public game state only, no PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Player display nickname.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "color": {
+          "type": "string",
+          "description": "Avatar accent hex color.",
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "avatarIcon": {
+          "type": "string",
+          "description": "Avatar icon identifier.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "isHost": {
+          "type": "boolean",
+          "description": "Whether this player is the room host."
+        },
+        "ready": {
+          "type": "boolean",
+          "description": "Whether the player is ready to start."
+        },
+        "connected": {
+          "type": "boolean",
+          "description": "Presence indicator."
+        },
+        "score": {
+          "type": "number",
+          "description": "Current match score."
+        },
+        "combo": {
+          "type": "number",
+          "description": "Current combo count."
+        },
+        "maxCombo": {
+          "type": "number",
+          "description": "Highest combo in the current match."
+        },
+        "stars": {
+          "type": "number",
+          "description": "Current star rating (0 to 7)."
+        },
+        "perfects": {
+          "type": "number",
+          "description": "Count of PERFECT judgments."
+        },
+        "supers": {
+          "type": "number",
+          "description": "Count of SUPER judgments."
+        },
+        "goods": {
+          "type": "number",
+          "description": "Count of GOOD judgments."
+        },
+        "oks": {
+          "type": "number",
+          "description": "Count of OK judgments."
+        },
+        "misses": {
+          "type": "number",
+          "description": "Count of X judgments."
+        },
+        "lastJudgment": {
+          "type": "string",
+          "description": "Latest judgment string or null.",
+          "maxLength": 20
+        },
+        "finished": {
+          "type": "boolean",
+          "description": "Whether the player finished the song."
+        },
+        "lastUpdated": {
+          "type": "number",
+          "description": "Epoch milliseconds of last player state update."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "color",
+        "avatarIcon",
+        "isHost",
+        "ready",
+        "connected",
+        "score",
+        "combo",
+        "maxCombo",
+        "stars",
+        "perfects",
+        "supers",
+        "goods",
+        "oks",
+        "misses",
+        "finished",
+        "lastUpdated"
+      ]
+    },
+    "RoomReaction": {
+      "title": "RoomReaction",
+      "description": "Quick cheer reaction sent inside a dance room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Reaction document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the sender.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Sender display nickname.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "playerColor": {
+          "type": "string",
+          "description": "Sender avatar hex color.",
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "text": {
+          "type": "string",
+          "description": "Short reaction text.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "timestamp": {
+          "type": "number",
+          "description": "Epoch milliseconds when sent."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the reaction was created."
+        }
+      },
+      "required": [
+        "id",
+        "playerId",
+        "playerName",
+        "playerColor",
+        "text",
+        "timestamp",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Multiplayer dance room state documents keyed by JD-XXXX room code."
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Subcollection of players inside a dance room keyed by Firebase Auth UID."
+    },
+    "/rooms/{roomCode}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/RoomReaction" },
+      "description": "Subcollection of quick cheer reactions inside a dance room."
+    }
+  }
+}
