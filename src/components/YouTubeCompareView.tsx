@@ -39,6 +39,7 @@ import {
 import { comparePoseLandmarks, syntheticPoseToLandmarks } from '../lib/poseSimilarity';
 import {
   buildCustomSongFromYouTube,
+  configureYouTubeIframe,
   generateAiChoreo,
   getChoreoCycleDuration,
   loadYouTubeIframeApi,
@@ -693,17 +694,29 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
       mount.style.height = '100%';
       container.appendChild(mount);
 
-      ytPlayerRef.current = new window.YT.Player(mount, {
+      const player = new window.YT.Player(mount, {
+        width: '100%',
+        height: '100%',
         videoId: selectedVideo.videoId,
         playerVars: {
           playsinline: 1,
           rel: 0,
           modestbranding: 1,
           enablejsapi: 1,
+          controls: 1,
+          iv_load_policy: 3,
+          fs: 1,
           origin: window.location.origin,
         },
         events: {
           onReady: (ev) => {
+            configureYouTubeIframe(ev.target ?? ytPlayerRef.current);
+            try {
+              ev.target?.setVolume?.(100);
+              ev.target?.unMute?.();
+            } catch {
+              // Ignore
+            }
             captureVideoDuration(ev.target?.getDuration?.());
           },
           onStateChange: (ev) => {
@@ -719,6 +732,8 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
           },
         },
       });
+      ytPlayerRef.current = player;
+      configureYouTubeIframe(player);
     });
 
     return () => {

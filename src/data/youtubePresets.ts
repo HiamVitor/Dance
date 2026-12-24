@@ -1,5 +1,6 @@
 // Verified embeddable Just Dance YouTube video IDs so popular songs
 // open straight into the real YouTube video even on static hosts (GitHub Pages).
+import { JUST_DANCE_FRIENDS_VIDEOS } from './justDanceFriendsVideos';
 
 function normalize(str: string): string {
   return str
@@ -74,8 +75,10 @@ function toTitleCase(input: string): string {
     .join(' ');
 }
 
-export const PRESET_SONGS_LIST: PresetYouTubeSong[] = Object.entries(PRESET_BY_TITLE_ARTIST).map(
+const seenPresetIds = new Set<string>();
+const CORE_PRESETS: PresetYouTubeSong[] = Object.entries(PRESET_BY_TITLE_ARTIST).map(
   ([key, videoId]) => {
+    seenPresetIds.add(videoId);
     const [rawTitle, rawArtist] = key.split('|');
     return {
       videoId,
@@ -86,6 +89,20 @@ export const PRESET_SONGS_LIST: PresetYouTubeSong[] = Object.entries(PRESET_BY_T
     };
   }
 );
+
+const JDF_PRESETS: PresetYouTubeSong[] = JUST_DANCE_FRIENDS_VIDEOS.filter(([videoId]) => {
+  if (seenPresetIds.has(videoId)) return false;
+  seenPresetIds.add(videoId);
+  return true;
+}).map(([videoId, title, artist]) => ({
+  videoId,
+  title,
+  artist,
+  thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+  watchUrl: `https://www.youtube.com/watch?v=${videoId}`,
+}));
+
+export const PRESET_SONGS_LIST: PresetYouTubeSong[] = [...CORE_PRESETS, ...JDF_PRESETS];
 
 export function searchPresetYouTubeSongs(query: string, maxResults = 8): PresetYouTubeSong[] {
   const q = normalize(query);

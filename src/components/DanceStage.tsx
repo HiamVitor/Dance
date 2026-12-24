@@ -43,6 +43,7 @@ import { useTrackPreview } from '../lib/trackPreview';
 import { shareOrDownloadResultCard } from '../lib/shareCard';
 import {
   applyAiChoreoToSong,
+  configureYouTubeIframe,
   extractYouTubeIdClient,
   findBestYouTubeForSong,
   generateAiChoreo,
@@ -176,6 +177,13 @@ export function DanceStage({
   const realAudioRef = useRef<HTMLAudioElement | null>(null);
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const ytReadyRef = useRef(false);
+  const ytPrimingRef = useRef(false);
+  const ytRetryTimerRef = useRef<number | null>(null);
+  const ytFallbackTimerRef = useRef<number | null>(null);
+  const mutedRef = useRef(false);
+  const isVideoPlayingRef = useRef(false);
+  const lastMediaElapsedRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const brightnessCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -261,6 +269,7 @@ export function DanceStage({
   const [activeDancer, setActiveDancer] = useState<'p1' | 'p2'>('p1');
   const [lowLight, setLowLight] = useState(false);
   const [muted, setMuted] = useState(false);
+  mutedRef.current = muted;
   const [elapsedSec, setElapsedSec] = useState(0);
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [liveMatchPct, setLiveMatchPct] = useState(0);
@@ -291,6 +300,10 @@ export function DanceStage({
   const [ytSearching, setYtSearching] = useState(false);
   const [ytInput, setYtInput] = useState('');
   const [showYtPicker, setShowYtPicker] = useState(false);
+  const [ytPlaybackState, setYtPlaybackState] = useState<number>(-1);
+  const [ytNeedsPlay, setYtNeedsPlay] = useState(false);
+  const [ytNeedsUnmute, setYtNeedsUnmute] = useState(false);
+  const [waitingForVideo, setWaitingForVideo] = useState(false);
   const [syncingAi, setSyncingAi] = useState(false);
   const [syncProgress, setSyncProgress] = useState(0);
   const [syncStageLabel, setSyncStageLabel] = useState('Sincronizando dança com IA...');
@@ -648,22 +661,40 @@ export function DanceStage({
 
   const startCountdown = useCallback(() => {
     audioRef.current?.unlock();
+    // Always start each song with audio active unless user toggles mute during play
+    mutedRef.current = false;
+    setMuted(false);
+    audioRef.current?.setMuted(false);
     const startAt = practiceRangeRef.current?.startSec ?? 0;
     if (localMediaRef.current) {
+      localMediaRef.current.muted = false;
       localMediaRef.current.pause();
       localMediaRef.current.currentTime = startAt;
     }
     if (realAudioRef.current) {
+      realAudioRef.current.muted = false;
       realAudioRef.current.pause();
       realAudioRef.current.currentTime = startAt;
     }
-    if (ytPlayerRef.current && startAt > 0) {
+    if (ytPlayerRef.current && ytReadyRef.current) {
       try {
-        ytPlayerRef.current.seekTo(startAt, true);
+        // Unlock YouTube audio permission synchronously inside the user click gesture
+        ytPrimingRef.current = true;
+        ytPlayerRef.current.unMute();
+        ytPlayerRef.current.setVolume?.(100);
+        if (startAt > 0) {
+          ytPlayerRef.current.seekTo(startAt, true);
+        }
+        ytPlayerRef.current.playVideo();
       } catch {
-        // Ignore player seek error before ready
+        ytPrimingRef.current = false;
       }
     }
+    setYtNeedsPlay(false);
+    setYtNeedsUnmute(false);
+    setWaitingForVideo(Boolean(activeYoutubeIdRef.current || localMediaTypeRef.current === 'video'));
+    isVideoPlayingRef.current = !(activeYoutubeIdRef.current || localMediaTypeRef.current === 'video');
+    lastMediaElapsedRef.current = startAt;
     scoreStateRef.current = {
       score: 0,
       combo: 0,
@@ -793,6 +824,10 @@ export function DanceStage({
       localMediaRef.current.play().catch(() => {});
     } else if (activeYoutubeIdRef.current && ytPlayerRef.current) {
       try {
+        if (!mutedRef.current) {
+          ytPlayerRef.current.unMute();
+          ytPlayerRef.current.setVolume?.(100);
+        }
         ytPlayerRef.current.playVideo();
       } catch {
         // Ignore
@@ -806,6 +841,78 @@ export function DanceStage({
     }
   }, [song]);
 
+  const clearYtRetryTimers = useCallback(() => {
+    if (ytRetryTimerRef.current !== null) {
+      window.clearTimeout(ytRetryTimerRef.current);
+      ytRetryTimerRef.current = null;
+    }
+    if (ytFallbackTimerRef.current !== null) {
+      window.clearTimeout(ytFallbackTimerRef.current);
+      ytFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const startYouTubePlayback = useCallback(
+    (seekSec?: number) => {
+      const player = ytPlayerRef.current;
+      if (!player || !ytReadyRef.current) return;
+      ytPrimingRef.current = false;
+      clearYtRetryTimers();
+      setYtNeedsPlay(false);
+      setYtNeedsUnmute(false);
+      try {
+        if (mutedRef.current) {
+          player.mute();
+        } else {
+          player.unMute();
+          player.setVolume?.(100);
+        }
+        if (typeof seekSec === 'number' && seekSec >= 0) {
+          player.seekTo(seekSec, true);
+        }
+        player.playVideo();
+      } catch {
+        setYtNeedsPlay(true);
+        return;
+      }
+
+      // Retry with audio active (never silently mute the video while buffering)
+      ytRetryTimerRef.current = window.setTimeout(() => {
+        if (phaseRef.current !== 'playing') return;
+        const p = ytPlayerRef.current;
+        if (!p) return;
+        try {
+          const st = p.getPlayerState?.();
+          if (st !== 1 && st !== 3) {
+            if (!mutedRef.current) {
+              p.unMute();
+              p.setVolume?.(100);
+            }
+            p.playVideo();
+          }
+        } catch {
+          // Ignore
+        }
+      }, 1200);
+
+      // If browser still blocks autoplay with sound, show one-click unlock button
+      ytFallbackTimerRef.current = window.setTimeout(() => {
+        if (phaseRef.current !== 'playing') return;
+        const p = ytPlayerRef.current;
+        if (!p) return;
+        try {
+          const st = p.getPlayerState?.();
+          if (st !== 1 && st !== 3) {
+            setYtNeedsPlay(true);
+          }
+        } catch {
+          setYtNeedsPlay(true);
+        }
+      }, 2600);
+    },
+    [clearYtRetryTimers]
+  );
+
   // Auto-start when room host triggers countdown
   useEffect(() => {
     if (autoStartSignal && phaseRef.current === 'ready') {
@@ -813,7 +920,7 @@ export function DanceStage({
     }
   }, [autoStartSignal, startCountdown]);
 
-  // Countdown progression
+  // Countdown progression (do NOT depend on `muted` so toggling audio never resets countdown)
   useEffect(() => {
     if (phase !== 'countdown') return;
     audioRef.current?.playCountdownBeep(false);
@@ -832,23 +939,22 @@ export function DanceStage({
     const t4 = window.setTimeout(() => {
       gameStartMsRef.current = performance.now();
       setPhase('playing');
+      const startAt = practiceRangeRef.current?.startSec ?? 0;
       if (localMediaTypeRef.current && localMediaRef.current) {
-        localMediaRef.current.muted = muted;
+        localMediaRef.current.muted = mutedRef.current;
         localMediaRef.current.play().catch(() => {
           audioRef.current?.startSong(song);
         });
-      } else if (activeYoutubeIdRef.current && ytPlayerRef.current) {
-        try {
-          if (muted) ytPlayerRef.current.mute();
-          else ytPlayerRef.current.unMute();
-          ytPlayerRef.current.seekTo(0, true);
-          ytPlayerRef.current.playVideo();
-        } catch {
-          audioRef.current?.startSong(song);
+      } else if (activeYoutubeIdRef.current) {
+        if (ytPlayerRef.current && ytReadyRef.current) {
+          startYouTubePlayback(startAt);
+        } else {
+          // Player still booting; onReady will immediately call startYouTubePlayback
+          setYtNeedsPlay(false);
         }
       } else if (preferRealRef.current && realAudioUrlRef.current && realAudioRef.current) {
-        realAudioRef.current.muted = muted;
-        realAudioRef.current.currentTime = 0;
+        realAudioRef.current.muted = mutedRef.current;
+        realAudioRef.current.currentTime = startAt;
         realAudioRef.current.play().catch(() => {
           audioRef.current?.startSong(song);
         });
@@ -863,7 +969,7 @@ export function DanceStage({
       window.clearTimeout(t3);
       window.clearTimeout(t4);
     };
-  }, [phase, song, muted]);
+  }, [phase, song, startYouTubePlayback]);
 
   // Reset manual picker state when changing song & auto-find YouTube video if missing
   useEffect(() => {
@@ -895,6 +1001,12 @@ export function DanceStage({
 
   // Mount YouTube IFrame Player whenever a YouTube video is selected
   useEffect(() => {
+    clearYtRetryTimers();
+    ytReadyRef.current = false;
+    setYtPlaybackState(-1);
+    setYtNeedsPlay(false);
+    setYtNeedsUnmute(false);
+
     if (!activeYoutubeId || localMediaType === 'video') {
       try {
         ytPlayerRef.current?.destroy();
@@ -921,35 +1033,103 @@ export function DanceStage({
       mount.style.height = '100%';
       container.appendChild(mount);
 
-      ytPlayerRef.current = new window.YT.Player(mount, {
+      const player = new window.YT.Player(mount, {
+        width: '100%',
+        height: '100%',
         videoId: activeYoutubeId,
         playerVars: {
           playsinline: 1,
           rel: 0,
           modestbranding: 1,
           enablejsapi: 1,
+          controls: 1,
+          iv_load_policy: 3,
+          fs: 1,
           origin: window.location.origin,
         },
         events: {
           onReady: (ev) => {
+            if (!alive) return;
+            ytReadyRef.current = true;
+            configureYouTubeIframe(ev.target ?? ytPlayerRef.current);
+            try {
+              ev.target?.setVolume?.(100);
+              if (mutedRef.current) ev.target?.mute?.();
+              else ev.target?.unMute?.();
+            } catch {
+              // Ignore
+            }
             captureYtDuration(ev.target?.getDuration?.());
+            if (phaseRef.current === 'playing') {
+              const startAt = practiceRangeRef.current?.startSec ?? 0;
+              startYouTubePlayback(startAt);
+            }
           },
           onStateChange: (ev) => {
+            if (!alive) return;
+            setYtPlaybackState(ev.data);
             captureYtDuration(ev.target?.getDuration?.() ?? ytPlayerRef.current?.getDuration?.());
+            if (ev.data === 1) {
+              // If we were just priming audio during countdown/calibration, pause cleanly at startAt
+              if (ytPrimingRef.current && phaseRef.current !== 'playing') {
+                ytPrimingRef.current = false;
+                try {
+                  const startAt = practiceRangeRef.current?.startSec ?? 0;
+                  ev.target?.pauseVideo?.();
+                  ev.target?.seekTo?.(startAt, true);
+                  if (!mutedRef.current) {
+                    ev.target?.unMute?.();
+                    ev.target?.setVolume?.(100);
+                  }
+                } catch {
+                  // Ignore
+                }
+                return;
+              }
+              ytPrimingRef.current = false;
+              clearYtRetryTimers();
+              setYtNeedsPlay(false);
+              try {
+                if (!mutedRef.current) {
+                  ev.target?.unMute?.();
+                  ev.target?.setVolume?.(100);
+                  setYtNeedsUnmute(Boolean(ev.target?.isMuted?.()));
+                } else {
+                  setYtNeedsUnmute(false);
+                }
+              } catch {
+                // Ignore
+              }
+            }
             if (ev.data === 0 && phaseRef.current === 'playing') {
               finishSong();
             }
           },
-          onError: () => {
-            setSyncError('Este vídeo do YouTube bloqueou reprodução incorporada. Cole outro link abaixo.');
+          onError: (ev) => {
+            if (!alive) return;
+            clearYtRetryTimers();
+            setYtNeedsPlay(false);
+            setYtNeedsUnmute(false);
+            const code = ev?.data;
+            if (code === 101 || code === 150) {
+              setSyncError('O dono deste vídeo bloqueou reprodução fora do YouTube. Escolha outro vídeo ou cole um link "Just Dance" incorporável.');
+            } else if (code === 100) {
+              setSyncError('Vídeo não encontrado ou privado no YouTube. Cole outro link.');
+            } else {
+              setSyncError('Não foi possível reproduzir este vídeo do YouTube. Cole outro link abaixo.');
+            }
             setShowYtPicker(true);
           },
         },
       });
+      ytPlayerRef.current = player;
+      configureYouTubeIframe(player);
     });
 
     return () => {
       alive = false;
+      clearYtRetryTimers();
+      ytReadyRef.current = false;
       try {
         ytPlayerRef.current?.destroy();
       } catch {
@@ -958,7 +1138,7 @@ export function DanceStage({
       ytPlayerRef.current = null;
       if (ytContainerRef.current) ytContainerRef.current.innerHTML = '';
     };
-  }, [activeYoutubeId, localMediaType, finishSong, captureYtDuration]);
+  }, [activeYoutubeId, localMediaType, finishSong, captureYtDuration, startYouTubePlayback, clearYtRetryTimers]);
 
   const handleApplyYoutubeUrl = useCallback(async () => {
     const id = extractYouTubeIdClient(ytInput);
@@ -1112,128 +1292,163 @@ export function DanceStage({
 
       let activeStep: ChoreographyStep | undefined;
       let stepIdx = 0;
+      let scoringActive = false;
       if (currentPhase === 'playing') {
         const rate = slowMoRef.current ? 0.75 : 1;
         const loopRange = practiceRangeRef.current;
         const baseStartSec = loopRange?.startSec ?? 0;
-        let elapsed = Math.max(
-          baseStartSec,
-          baseStartSec + ((now - gameStartMsRef.current - pauseAccumMsRef.current) / 1000) * rate
-        );
+
         let ytState: number | undefined;
-        if (localMediaTypeRef.current && localMediaRef.current && !localMediaRef.current.paused) {
-          if (localMediaRef.current.playbackRate !== rate) localMediaRef.current.playbackRate = rate;
-          elapsed = localMediaRef.current.currentTime;
-        } else if (ytPlayerRef.current) {
-          try {
-            captureYtDuration(ytPlayerRef.current.getDuration?.());
-            ytState = ytPlayerRef.current.getPlayerState?.();
-            if (ytState === 1 || ytState === 2) {
-              elapsed = ytPlayerRef.current.getCurrentTime?.() || elapsed;
-            }
-          } catch {
-            // Keep monotonic clock if iframe player is booting
-          }
-        }
-        if (realAudioRef.current && !realAudioRef.current.paused && realAudioRef.current.playbackRate !== rate) {
-          realAudioRef.current.playbackRate = rate;
-        }
+        let mediaActive = true;
+        let elapsed = lastMediaElapsedRef.current;
 
-        // A-B Loop Practice Mode: wrap cleanly inside [startSec, endSec]
-        if (loopRange && elapsed >= loopRange.endSec) {
-          elapsed = loopRange.startSec;
-          gameStartMsRef.current = now;
-          pauseAccumMsRef.current = 0;
-          evaluatedStepRef.current.clear();
-          if (localMediaRef.current) localMediaRef.current.currentTime = loopRange.startSec;
-          if (realAudioRef.current) realAudioRef.current.currentTime = loopRange.startSec;
-          if (ytPlayerRef.current) {
+        if (localMediaTypeRef.current === 'video' && localMediaRef.current) {
+          const vid = localMediaRef.current;
+          mediaActive = !vid.paused && !vid.ended && vid.readyState >= 2;
+          if (mediaActive) {
+            if (vid.playbackRate !== rate) vid.playbackRate = rate;
+            elapsed = vid.currentTime;
+            lastMediaElapsedRef.current = elapsed;
+          }
+        } else if (activeYoutubeIdRef.current) {
+          mediaActive = false;
+          if (ytPlayerRef.current && ytReadyRef.current) {
             try {
-              ytPlayerRef.current.seekTo(loopRange.startSec, true);
+              captureYtDuration(ytPlayerRef.current.getDuration?.());
+              ytState = ytPlayerRef.current.getPlayerState?.();
+              if (ytState === 1) {
+                mediaActive = true;
+                elapsed = ytPlayerRef.current.getCurrentTime?.() ?? lastMediaElapsedRef.current;
+                lastMediaElapsedRef.current = elapsed;
+              } else if (ytState === 2) {
+                elapsed = ytPlayerRef.current.getCurrentTime?.() ?? lastMediaElapsedRef.current;
+                lastMediaElapsedRef.current = elapsed;
+              }
             } catch {
-              // Ignore seek error
+              mediaActive = false;
             }
           }
-        }
-
-        const syncedElapsed = Math.max(0, elapsed + syncOffsetRef.current / 1000);
-        setElapsedSec(syncedElapsed);
-        if (!loopRange) {
-          activeSecondsRef.current = Math.max(activeSecondsRef.current, elapsed);
-        }
-
-        const drivenByYouTube =
-          Boolean(activeYoutubeIdRef.current) &&
-          (ytState === 1 || ytState === 2 || ytState === 3);
-
-        if (!loopRange && !drivenByYouTube && elapsed >= effectiveDuration) {
-          finishSong();
-          return;
-        }
-
-        const totalSteps = song.steps.length;
-        const cycleSec = getChoreoCycleDuration(song.steps);
-        const cycleIdx = Math.floor(syncedElapsed / cycleSec);
-        const loopedTime = syncedElapsed % cycleSec;
-
-        if (totalSteps > 0) {
-          const wrappedIdx = song.steps.findIndex(
-            (st) => loopedTime >= st.timeSec && loopedTime < st.timeSec + st.durationSec
+        } else {
+          elapsed = Math.max(
+            baseStartSec,
+            baseStartSec + ((now - gameStartMsRef.current - pauseAccumMsRef.current) / 1000) * rate
           );
-          if (wrappedIdx >= 0) {
-            stepIdx = wrappedIdx;
-            activeStep = song.steps[wrappedIdx];
-          } else {
-            const fallbackIdx = song.steps.findIndex((st) => loopedTime < st.timeSec + st.durationSec);
-            stepIdx = fallbackIdx >= 0 ? fallbackIdx : totalSteps - 1;
-            activeStep = song.steps[stepIdx];
-          }
-          setCurrentStepIdx(stepIdx);
+          lastMediaElapsedRef.current = elapsed;
         }
 
-        const evalKey = cycleIdx * 1000 + stepIdx;
-        if (lastStepEvalKeyRef.current >= 0 && lastStepEvalKeyRef.current !== evalKey) {
-          const prevKey = lastStepEvalKeyRef.current;
-          if (!evaluatedStepRef.current.has(prevKey)) {
-            evaluatedStepRef.current.add(prevKey);
-            const prevStep = lastStepRef.current;
-            if (mode !== 'tap') {
-              const totalFrames = Math.max(1, stepTotalFramesRef.current);
-              const personRatio = stepPersonFramesRef.current / totalFrames;
-              const avgMotion = stepMotionCountRef.current > 0 ? stepMotionSumRef.current / stepMotionCountRef.current : 0;
+        if (isVideoPlayingRef.current !== mediaActive) {
+          isVideoPlayingRef.current = mediaActive;
+          setWaitingForVideo(!mediaActive);
+        }
 
-              const personPresent =
-                mode === 'mediapipe'
-                  ? personRatio >= 0.25 && stepPersonFramesRef.current >= 4
-                  : !lowLightRef.current && stepPersonFramesRef.current >= 3;
-              const actuallyDancing =
-                mode === 'mediapipe'
-                  ? stepMaxWristVelRef.current >= 0.024 || avgMotion >= 0.05 || stepMaxMotionRef.current >= 0.13
-                  : avgMotion >= 0.065 || stepMaxMotionRef.current >= 0.17;
+        if (!mediaActive) {
+          // Hold game clock, presence timers, and step evaluation until video starts playing
+          gameStartMsRef.current = now - pauseAccumMsRef.current;
+          absentSinceRef.current = null;
+          activeStep = song.steps[lastStepIndexRef.current >= 0 ? lastStepIndexRef.current : 0];
+        } else {
+          scoringActive = true;
+          if (realAudioRef.current && !realAudioRef.current.paused && realAudioRef.current.playbackRate !== rate) {
+            realAudioRef.current.playbackRate = rate;
+          }
 
-              if (!personPresent) {
-                applyJudgment('X', prevStep, 'Apareça na câmera para pontuar');
-              } else if (!actuallyDancing) {
-                applyJudgment('X', prevStep, 'Dance para pontuar');
-              } else {
-                const best = bestMoveScoreRef.current;
-                const judgment: Judgment =
-                  best >= 0.72 ? 'PERFECT' : best >= 0.54 ? 'SUPER' : best >= 0.36 ? 'GOOD' : best >= 0.2 ? 'OK' : 'X';
-                applyJudgment(judgment, prevStep);
+          // A-B Loop Practice Mode: wrap cleanly inside [startSec, endSec]
+          if (loopRange && elapsed >= loopRange.endSec) {
+            elapsed = loopRange.startSec;
+            lastMediaElapsedRef.current = elapsed;
+            gameStartMsRef.current = now;
+            pauseAccumMsRef.current = 0;
+            evaluatedStepRef.current.clear();
+            if (localMediaRef.current) localMediaRef.current.currentTime = loopRange.startSec;
+            if (realAudioRef.current) realAudioRef.current.currentTime = loopRange.startSec;
+            if (ytPlayerRef.current) {
+              try {
+                ytPlayerRef.current.seekTo(loopRange.startSec, true);
+              } catch {
+                // Ignore seek error
               }
             }
-            bestMoveScoreRef.current = 0;
-            stepTotalFramesRef.current = 0;
-            stepPersonFramesRef.current = 0;
-            stepMaxWristVelRef.current = 0;
-            stepMaxMotionRef.current = 0;
-            stepMotionSumRef.current = 0;
-            stepMotionCountRef.current = 0;
           }
+
+          const syncedElapsed = Math.max(0, elapsed + syncOffsetRef.current / 1000);
+          setElapsedSec(syncedElapsed);
+          if (!loopRange) {
+            activeSecondsRef.current = Math.max(activeSecondsRef.current, elapsed);
+          }
+
+          const drivenByYouTube =
+            Boolean(activeYoutubeIdRef.current) &&
+            (ytState === 1 || ytState === 2 || ytState === 3);
+
+          if (!loopRange && !drivenByYouTube && elapsed >= effectiveDuration) {
+            finishSong();
+            return;
+          }
+
+          const totalSteps = song.steps.length;
+          const cycleSec = getChoreoCycleDuration(song.steps);
+          const cycleIdx = Math.floor(syncedElapsed / cycleSec);
+          const loopedTime = syncedElapsed % cycleSec;
+
+          if (totalSteps > 0) {
+            const wrappedIdx = song.steps.findIndex(
+              (st) => loopedTime >= st.timeSec && loopedTime < st.timeSec + st.durationSec
+            );
+            if (wrappedIdx >= 0) {
+              stepIdx = wrappedIdx;
+              activeStep = song.steps[wrappedIdx];
+            } else {
+              const fallbackIdx = song.steps.findIndex((st) => loopedTime < st.timeSec + st.durationSec);
+              stepIdx = fallbackIdx >= 0 ? fallbackIdx : totalSteps - 1;
+              activeStep = song.steps[stepIdx];
+            }
+            setCurrentStepIdx(stepIdx);
+          }
+
+          const evalKey = cycleIdx * 1000 + stepIdx;
+          if (lastStepEvalKeyRef.current >= 0 && lastStepEvalKeyRef.current !== evalKey) {
+            const prevKey = lastStepEvalKeyRef.current;
+            if (!evaluatedStepRef.current.has(prevKey)) {
+              evaluatedStepRef.current.add(prevKey);
+              const prevStep = lastStepRef.current;
+              if (mode !== 'tap') {
+                const totalFrames = Math.max(1, stepTotalFramesRef.current);
+                const personRatio = stepPersonFramesRef.current / totalFrames;
+                const avgMotion = stepMotionCountRef.current > 0 ? stepMotionSumRef.current / stepMotionCountRef.current : 0;
+
+                const personPresent =
+                  mode === 'mediapipe'
+                    ? personRatio >= 0.25 && stepPersonFramesRef.current >= 4
+                    : !lowLightRef.current && stepPersonFramesRef.current >= 3;
+                const actuallyDancing =
+                  mode === 'mediapipe'
+                    ? stepMaxWristVelRef.current >= 0.024 || avgMotion >= 0.05 || stepMaxMotionRef.current >= 0.13
+                    : avgMotion >= 0.065 || stepMaxMotionRef.current >= 0.17;
+
+                if (!personPresent) {
+                  applyJudgment('X', prevStep, 'Apareça na câmera para pontuar');
+                } else if (!actuallyDancing) {
+                  applyJudgment('X', prevStep, 'Dance para pontuar');
+                } else {
+                  const best = bestMoveScoreRef.current;
+                  const judgment: Judgment =
+                    best >= 0.72 ? 'PERFECT' : best >= 0.54 ? 'SUPER' : best >= 0.36 ? 'GOOD' : best >= 0.2 ? 'OK' : 'X';
+                  applyJudgment(judgment, prevStep);
+                }
+              }
+              bestMoveScoreRef.current = 0;
+              stepTotalFramesRef.current = 0;
+              stepPersonFramesRef.current = 0;
+              stepMaxWristVelRef.current = 0;
+              stepMaxMotionRef.current = 0;
+              stepMotionSumRef.current = 0;
+              stepMotionCountRef.current = 0;
+            }
+          }
+          lastStepIndexRef.current = stepIdx;
+          lastStepEvalKeyRef.current = evalKey;
+          lastStepRef.current = activeStep;
         }
-        lastStepIndexRef.current = stepIdx;
-        lastStepEvalKeyRef.current = evalKey;
-        lastStepRef.current = activeStep;
       }
 
       // Camera detection & skeleton draw inside PiP canvas
@@ -1259,7 +1474,7 @@ export function DanceStage({
 
           const motion = motionDetectorRef.current?.sample(video) ?? { total: 0, upper: 0, left: 0, right: 0 };
           liveEnergyRef.current = liveEnergyRef.current * 0.7 + motion.total * 0.3;
-          if (currentPhase === 'playing') {
+          if (scoringActive) {
             energyAccumRef.current.sum += liveEnergyRef.current;
             energyAccumRef.current.count += 1;
           }
@@ -1275,7 +1490,7 @@ export function DanceStage({
               }
             }
 
-            if (currentPhase === 'playing') {
+            if (scoringActive) {
               stepTotalFramesRef.current += 1;
             }
 
@@ -1326,7 +1541,7 @@ export function DanceStage({
                 facingMode === 'user'
               );
 
-              if (currentPhase === 'playing' && activeStep) {
+              if (scoringActive && activeStep) {
                 absentSinceRef.current = null;
                 const motionEnergy = Math.max(liveEnergyRef.current, wristVel * 3);
                 stepPersonFramesRef.current += 1;
@@ -1395,7 +1610,7 @@ export function DanceStage({
               prevWristsRef.current = null;
               setFramingStatus('missing');
               setBodyInFrame(false);
-              if (currentPhase === 'playing') {
+              if (scoringActive) {
                 liveMatchSmoothedRef.current *= 0.7;
                 if (lastPresenceRef.current !== 'no_person') {
                   lastPresenceRef.current = 'no_person';
@@ -1473,7 +1688,7 @@ export function DanceStage({
               if (elapsedCalib >= 3000) {
                 finishCalibrationAndStart();
               }
-            } else if (currentPhase === 'playing' && activeStep) {
+            } else if (scoringActive && activeStep) {
               stepTotalFramesRef.current += 1;
               stepMaxMotionRef.current = Math.max(stepMaxMotionRef.current, motion.total);
               stepMotionSumRef.current += motion.total;
@@ -1570,9 +1785,36 @@ export function DanceStage({
     }
   };
 
+  const handleUnlockYouTubeWithSound = () => {
+    setMuted(false);
+    setYtNeedsPlay(false);
+    setYtNeedsUnmute(false);
+    clearYtRetryTimers();
+    audioRef.current?.unlock();
+    audioRef.current?.setMuted(false);
+    if (localMediaRef.current) {
+      localMediaRef.current.muted = false;
+      localMediaRef.current.play().catch(() => {});
+    }
+    if (realAudioRef.current) {
+      realAudioRef.current.muted = false;
+      realAudioRef.current.play().catch(() => {});
+    }
+    try {
+      ytPlayerRef.current?.unMute();
+      ytPlayerRef.current?.setVolume?.(100);
+      ytPlayerRef.current?.playVideo();
+    } catch {
+      // Ignore
+    }
+  };
+
   const handleToggleMute = () => {
     const next = !muted;
     setMuted(next);
+    if (!next) {
+      setYtNeedsUnmute(false);
+    }
     audioRef.current?.setMuted(next);
     if (localMediaRef.current) {
       localMediaRef.current.muted = next;
@@ -1582,14 +1824,17 @@ export function DanceStage({
     }
     try {
       if (next) ytPlayerRef.current?.mute();
-      else ytPlayerRef.current?.unMute();
+      else {
+        ytPlayerRef.current?.unMute();
+        ytPlayerRef.current?.setVolume?.(100);
+      }
     } catch {
       // Ignore
     }
   };
 
   const handleTapMove = () => {
-    if (phase !== 'playing') return;
+    if (phase !== 'playing' || !isVideoPlayingRef.current) return;
     const step = song.steps[currentStepIdx];
     if (!step) return;
     const cycleSec = getChoreoCycleDuration(song.steps);
@@ -2005,8 +2250,38 @@ export function DanceStage({
             )}
           </div>
 
+          {/* One-click Video / Sound Unlock Pill when Browser Blocks Autoplay */}
+          {phase === 'playing' && activeYoutubeId && !localMediaType && (ytNeedsPlay || ytNeedsUnmute) && (
+            <div className="pointer-events-auto absolute bottom-14 left-1/2 -translate-x-1/2 z-40">
+              <button
+                type="button"
+                onClick={handleUnlockYouTubeWithSound}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-full bg-[#FF4D5A] px-5 py-2 text-xs sm:text-sm font-bold text-[#0B0D12] shadow-[0_6px_28px_rgba(255,77,90,0.65)] hover:bg-[#FF636E] active:scale-[0.98] transition cursor-pointer whitespace-nowrap"
+              >
+                {ytNeedsPlay ? <Play size={15} fill="currentColor" /> : <Volume2 size={15} />}
+                {ytNeedsPlay ? 'Tocar vídeo com som' : 'Ativar som do vídeo'}
+              </button>
+            </div>
+          )}
+
+          {/* Subtle waiting indicator while video loads before scoring starts */}
+          {phase === 'playing' && waitingForVideo && !ytNeedsPlay && (
+            <div className="pointer-events-none absolute bottom-14 left-1/2 -translate-x-1/2 z-30">
+              <div className="inline-flex items-center gap-2 rounded-full bg-[#0B0D12]/85 border border-white/15 px-4 py-1.5 text-xs font-medium text-[#E2E8F0] backdrop-blur-sm whitespace-nowrap">
+                <Loader2 size={13} className="animate-spin text-[#F5B700]" />
+                Aguardando o vídeo começar para contar pontos...
+              </div>
+            </div>
+          )}
+
           {/* Authentic Just Dance Top-Left Score & Star Bar */}
-          <div className="pointer-events-none absolute top-3 left-3 sm:top-4 sm:left-4 z-20 space-y-1.5 min-w-[168px] sm:min-w-[218px]">
+          <div
+            className={`pointer-events-none absolute left-3 sm:left-4 z-20 space-y-1.5 min-w-[168px] sm:min-w-[218px] transition-[top] duration-200 ${
+              activeYoutubeId && !localMediaType && ytPlaybackState !== 1
+                ? 'top-14 sm:top-16'
+                : 'top-3 sm:top-4'
+            }`}
+          >
             <div className="flex items-baseline justify-between gap-3 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
               <span className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-white truncate max-w-[110px]">
                 {profile.name}

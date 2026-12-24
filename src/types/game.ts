@@ -3,6 +3,7 @@ export type AppTab = 'songs' | 'dance' | 'youtube' | 'rooms' | 'profile';
 export type Difficulty = 'Fácil' | 'Médio' | 'Difícil';
 
 export type EditionGroup =
+  | 'JD Friends'
   | 'Clássicos'
   | 'JD 3–2016'
   | 'JD 2017–2022'

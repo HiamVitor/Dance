@@ -12,6 +12,7 @@ import songMeianoiteImg from '../assets/images/song_meianoite_1797809899991.jpg'
 import songUrbanoImg from '../assets/images/song_urbano_1797809902865.jpg';
 import songVeraoImg from '../assets/images/song_verao_1797809900487.jpg';
 import { getPresetYouTubeId } from './youtubePresets';
+import { JUST_DANCE_FRIENDS_VIDEOS } from './justDanceFriendsVideos';
 export { MOVE_DEFINITIONS } from './moves';
 
 export const AVATAR_COLORS = [
@@ -364,7 +365,7 @@ const FEATURED_TITLES = new Set([
   'Levitating',
 ]);
 
-export const SONGS: Song[] = RAW_JUST_DANCE_SONGS.map((entry, idx) => {
+const BASE_SONGS: Song[] = RAW_JUST_DANCE_SONGS.map((entry, idx) => {
   const [title, artist, genre, edition, editionGroup, bpm, difficulty, durationSec, musicStyle] = entry;
   const id = makeUniqueId(title, artist);
   const accentColor = ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
@@ -406,6 +407,39 @@ export const SONGS: Song[] = RAW_JUST_DANCE_SONGS.map((entry, idx) => {
     steps: buildStructuredSteps(title, bpm, durationSec, musicStyle, difficulty),
   };
 });
+
+const JD_FRIENDS_SONGS: Song[] = JUST_DANCE_FRIENDS_VIDEOS.map(([videoId, title, artist, durationSec], idx) => {
+  const safeId = `jdf-${videoId.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const isExtreme = /extreme|hard|fast/i.test(title);
+  const difficulty: Difficulty = isExtreme ? 'Difícil' : idx % 3 === 0 ? 'Fácil' : 'Médio';
+  const bpm = isExtreme ? 128 : 112 + (idx % 18);
+  const accentColor = ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
+  const secondaryColor = SECONDARY_PALETTE[idx % SECONDARY_PALETTE.length];
+  return {
+    id: safeId,
+    title,
+    artist,
+    genre: 'Just Dance',
+    edition: 'JD Friends',
+    editionGroup: 'JD Friends',
+    bpm,
+    durationSec,
+    difficulty,
+    accentColor,
+    secondaryColor,
+    coverImage: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    svgTheme: SVG_THEMES[idx % SVG_THEMES.length],
+    musicStyle: 'synth',
+    youtubeVideoId: videoId,
+    description: `Vídeo do canal @justdancefriends7586 · ${title} (${artist}).`,
+    steps: buildStructuredSteps(title, bpm, durationSec, 'synth', difficulty),
+  };
+});
+
+export const SONGS: Song[] = [
+  ...BASE_SONGS,
+  ...JD_FRIENDS_SONGS,
+];
 
 export const HERO_IMAGE = heroDanceStageImg;
 

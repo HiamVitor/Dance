@@ -45,6 +45,7 @@ interface SongsViewProps {
 
 const EDITION_TABS: Array<'Todas' | 'Favoritas' | 'YouTube + IA' | EditionGroup> = [
   'Todas',
+  'JD Friends',
   'Favoritas',
   'YouTube + IA',
   'Clássicos',
