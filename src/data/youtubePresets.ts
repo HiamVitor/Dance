@@ -104,7 +104,7 @@ const JDF_PRESETS: PresetYouTubeSong[] = JUST_DANCE_FRIENDS_VIDEOS.filter(([vide
 
 export const PRESET_SONGS_LIST: PresetYouTubeSong[] = [...CORE_PRESETS, ...JDF_PRESETS];
 
-export function searchPresetYouTubeSongs(query: string, maxResults = 8): PresetYouTubeSong[] {
+export function searchPresetYouTubeSongs(query: string, maxResults = 60): PresetYouTubeSong[] {
   const q = normalize(query);
   if (!q) return PRESET_SONGS_LIST.slice(0, maxResults);
   const terms = q.split(' ').filter(Boolean);

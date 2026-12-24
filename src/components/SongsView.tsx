@@ -25,6 +25,8 @@ import {
   buildQuickYouTubeSong,
   extractYouTubeIdClient,
   resolveYouTubeOEmbedClient,
+  YouTubeArtistMeta,
+  YouTubeSearchResponse,
   YouTubeVideoMeta,
 } from '../lib/youtubeChoreo';
 import { AiChoreoRecord, Difficulty, EditionGroup, Song, SongRecord } from '../types/game';
@@ -81,7 +83,11 @@ export function SongsView({
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [ytQuery, setYtQuery] = useState('');
   const [ytSearching, setYtSearching] = useState(false);
+  const [ytLoadingMore, setYtLoadingMore] = useState(false);
   const [ytResults, setYtResults] = useState<YouTubeVideoMeta[]>([]);
+  const [ytArtist, setYtArtist] = useState<YouTubeArtistMeta | null>(null);
+  const [ytNextToken, setYtNextToken] = useState<string | null>(null);
+  const [ytFilterMode, setYtFilterMode] = useState<'all' | 'dance'>('all');
   const [ytSearchNote, setYtSearchNote] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -197,12 +203,13 @@ export function SongsView({
     onPlaySong(song);
   };
 
-  const handleYouTubeSearchSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = ytQuery.trim();
+  const runYouTubeSearch = async (rawInput: string, mode: 'all' | 'dance') => {
+    const raw = rawInput.trim();
     if (!raw) return;
     setYtSearchNote(null);
     setYtSearching(true);
+    setYtNextToken(null);
+    setYtArtist(null);
     try {
       // Direct URL or 11-char YouTube ID → resolve and dance immediately
       if (extractYouTubeIdClient(raw)) {
@@ -213,15 +220,18 @@ export function SongsView({
         }
       }
 
+      const effectiveQuery = mode === 'dance' ? `${raw} just dance choreography` : raw;
       const isGithub = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
       if (!isGithub) {
         try {
-          const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(raw)}`);
+          const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(effectiveQuery)}`);
           const ct = res.headers.get('content-type') || '';
           if (res.ok && ct.includes('application/json')) {
-            const data = (await res.json()) as { ok: boolean; results?: YouTubeVideoMeta[] };
+            const data = (await res.json()) as YouTubeSearchResponse;
             if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
               setYtResults(data.results);
+              setYtArtist(data.artist ?? null);
+              setYtNextToken(data.nextToken ?? null);
               return;
             }
           }
@@ -230,7 +240,7 @@ export function SongsView({
         }
       }
 
-      const presetMatches = searchPresetYouTubeSongs(raw, 8).map((p) => ({
+      const presetMatches = searchPresetYouTubeSongs(raw, 100).map((p) => ({
         videoId: p.videoId,
         title: p.title,
         author: p.artist,
@@ -241,10 +251,42 @@ export function SongsView({
       if (presetMatches.length === 0) {
         setYtSearchNote('Não achamos na lista pronta. Clique em "Abrir no YouTube", copie o link da dança e cole aqui!');
       } else if (isGithub) {
-        setYtSearchNote('Mostrando vídeos verificados prontos para dançar. Para qualquer outra música, clique em "Abrir no YouTube" e cole o link aqui.');
+        setYtSearchNote(`Mostrando todos os ${presetMatches.length} vídeos verificados encontrados para "${raw}". Para outros vídeos, clique em "Abrir no YouTube" e cole o link aqui.`);
       }
     } finally {
       setYtSearching(false);
+    }
+  };
+
+  const handleYouTubeSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runYouTubeSearch(ytQuery, ytFilterMode);
+  };
+
+  const handleYouTubeLoadMore = async () => {
+    if (!ytNextToken || ytLoadingMore) return;
+    setYtLoadingMore(true);
+    try {
+      const res = await fetch(`/api/youtube/search?token=${encodeURIComponent(ytNextToken)}`);
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        setYtNextToken(null);
+        return;
+      }
+      const data = (await res.json()) as YouTubeSearchResponse;
+      if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
+        setYtResults((prev) => {
+          const seen = new Set(prev.map((v) => v.videoId));
+          return [...prev, ...data.results!.filter((v) => !seen.has(v.videoId))];
+        });
+        setYtNextToken(data.nextToken ?? null);
+      } else {
+        setYtNextToken(null);
+      }
+    } catch {
+      setYtNextToken(null);
+    } finally {
+      setYtLoadingMore(false);
     }
   };
 
@@ -337,7 +379,9 @@ export function SongsView({
           </div>
           <a
             href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
-              `${ytQuery.trim() || 'just dance choreography'} just dance`
+              ytFilterMode === 'dance'
+                ? `${ytQuery.trim() || 'just dance choreography'} just dance`
+                : ytQuery.trim() || 'just dance'
             )}`}
             target="_blank"
             rel="noopener noreferrer"
@@ -355,8 +399,8 @@ export function SongsView({
               type="text"
               value={ytQuery}
               onChange={(e) => setYtQuery(e.target.value)}
-              placeholder="Ex.: Blinding Lights, Anitta, ou cole https://youtube.com/watch?v=..."
-              aria-label="Pesquisar música no YouTube ou colar link"
+              placeholder="Ex.: Anitta, Michael Jackson, Blinding Lights, ou cole o link..."
+              aria-label="Pesquisar cantor ou música no YouTube ou colar link"
               className="min-h-[46px] w-full rounded-xl bg-[#0B0D12] border border-white/15 pl-10 pr-9 text-sm text-[#F5F7FA] placeholder:text-[#64748B] focus:outline-none focus:border-[#FF4D5A]"
             />
             {ytQuery && (
@@ -365,6 +409,8 @@ export function SongsView({
                 onClick={() => {
                   setYtQuery('');
                   setYtResults([]);
+                  setYtArtist(null);
+                  setYtNextToken(null);
                   setYtSearchNote(null);
                 }}
                 aria-label="Limpar busca do YouTube"
@@ -384,37 +430,165 @@ export function SongsView({
           </button>
         </form>
 
+        {/* Filter toggle: all videos for the singer/song vs Just Dance / choreography */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setYtFilterMode('all');
+              if (ytQuery.trim() && !extractYouTubeIdClient(ytQuery.trim())) {
+                void runYouTubeSearch(ytQuery, 'all');
+              }
+            }}
+            className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+              ytFilterMode === 'all'
+                ? 'bg-[#FF4D5A]/20 border border-[#FF4D5A]/55 text-[#FCA5A5]'
+                : 'bg-[#0B0D12] border border-white/10 text-[#94A3B8] hover:text-[#F5F7FA]'
+            }`}
+          >
+            Todos os vídeos
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setYtFilterMode('dance');
+              if (ytQuery.trim() && !extractYouTubeIdClient(ytQuery.trim())) {
+                void runYouTubeSearch(ytQuery, 'dance');
+              }
+            }}
+            className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+              ytFilterMode === 'dance'
+                ? 'bg-[#FF4D5A]/20 border border-[#FF4D5A]/55 text-[#FCA5A5]'
+                : 'bg-[#0B0D12] border border-white/10 text-[#94A3B8] hover:text-[#F5F7FA]'
+            }`}
+          >
+            Só Just Dance / Coreografia
+          </button>
+          {ytResults.length > 0 && (
+            <span className="ml-auto text-xs text-[#94A3B8] tabular-nums">
+              {ytResults.length} vídeos encontrados
+            </span>
+          )}
+        </div>
+
         {ytSearchNote && (
           <p className="text-xs text-[#94A3B8]">{ytSearchNote}</p>
         )}
 
+        {/* Artist / Singer cover header card when YouTube returns an official artist card */}
+        {ytArtist && (
+          <div className="relative overflow-hidden rounded-xl border border-white/12 bg-[#0B0D12]">
+            {ytArtist.bannerUrl && (
+              <img
+                src={ytArtist.bannerUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+                className="h-24 sm:h-28 w-full object-cover opacity-55"
+              />
+            )}
+            <div
+              className={`flex items-center gap-3.5 p-3.5 ${
+                ytArtist.bannerUrl
+                  ? 'bg-gradient-to-t from-[#0B0D12] via-[#0B0D12]/90 to-transparent -mt-10 relative'
+                  : ''
+              }`}
+            >
+              {ytArtist.avatarUrl ? (
+                <img
+                  src={ytArtist.avatarUrl}
+                  alt={ytArtist.name}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                  className="h-14 w-14 rounded-full object-cover border-2 border-[#FF4D5A]/70 bg-black shrink-0"
+                />
+              ) : (
+                <div className="h-14 w-14 rounded-full bg-[#FF4D5A]/20 border border-[#FF4D5A]/45 flex items-center justify-center text-lg font-extrabold text-[#FCA5A5] shrink-0">
+                  {ytArtist.name.charAt(0).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-base sm:text-lg font-bold text-[#F5F7FA] truncate">
+                  {ytArtist.name}
+                </div>
+                <div className="text-xs text-[#94A3B8] truncate">
+                  {[ytArtist.handle, ytArtist.metaText].filter(Boolean).join(' · ') || 'Canal no YouTube'}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {ytResults.length > 0 && (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-            {ytResults.map((video) => (
-              <button
-                key={video.videoId}
-                type="button"
-                onClick={() => handleDanceYouTubeVideo(video)}
-                className="group text-left rounded-xl overflow-hidden bg-[#0B0D12] border border-white/10 hover:border-[#FF4D5A] transition cursor-pointer flex flex-col"
-              >
-                <div className="relative aspect-video w-full overflow-hidden bg-black">
-                  <img
-                    src={video.thumbnailUrl}
-                    alt={video.title}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover group-hover:scale-[1.03] transition"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                  <span className="absolute bottom-2 right-2 h-8 w-8 rounded-full bg-[#FF4D5A] text-[#0B0D12] flex items-center justify-center">
-                    <Play size={13} fill="currentColor" />
-                  </span>
-                </div>
-                <div className="p-2.5 space-y-0.5">
-                  <div className="text-xs font-semibold text-[#F5F7FA] truncate">{video.title}</div>
-                  <div className="text-[11px] text-[#94A3B8] truncate">{video.author}</div>
-                </div>
-              </button>
-            ))}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-1">
+              {ytResults.map((video) => (
+                <button
+                  key={video.videoId}
+                  type="button"
+                  onClick={() => handleDanceYouTubeVideo(video)}
+                  className="group text-left rounded-xl overflow-hidden bg-[#0B0D12] border border-white/10 hover:border-[#FF4D5A] transition cursor-pointer flex flex-col"
+                >
+                  <div className="relative aspect-video w-full overflow-hidden bg-black">
+                    <img
+                      src={video.thumbnailUrl || `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`}
+                      alt={video.title}
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      onError={(e) => {
+                        const fallback = `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`;
+                        if (e.currentTarget.src !== fallback) {
+                          e.currentTarget.src = fallback;
+                        }
+                      }}
+                      className="h-full w-full object-cover group-hover:scale-[1.03] transition"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                    {video.durationText && (
+                      <span className="absolute bottom-2 left-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white tabular-nums">
+                        {video.durationText}
+                      </span>
+                    )}
+                    <span className="absolute bottom-2 right-2 h-8 w-8 rounded-full bg-[#FF4D5A] text-[#0B0D12] flex items-center justify-center shadow-lg">
+                      <Play size={13} fill="currentColor" />
+                    </span>
+                  </div>
+                  <div className="p-2.5 space-y-1 flex-1 flex flex-col justify-between">
+                    <div className="text-xs font-semibold text-[#F5F7FA] line-clamp-2 leading-snug">
+                      {video.title}
+                    </div>
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] font-medium text-[#CBD5E1] truncate">
+                        {video.author}
+                      </div>
+                      {(video.viewsText || video.publishedText) && (
+                        <div className="text-[10px] text-[#64748B] truncate">
+                          {[video.viewsText, video.publishedText].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {ytNextToken && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={handleYouTubeLoadMore}
+                  disabled={ytLoadingMore}
+                  className="min-h-[42px] px-5 rounded-xl bg-white/8 border border-white/15 text-xs sm:text-sm font-semibold text-[#F5F7FA] hover:bg-white/14 disabled:opacity-60 inline-flex items-center gap-2 transition cursor-pointer"
+                >
+                  {ytLoadingMore && <Loader2 size={15} className="animate-spin" />}
+                  {ytLoadingMore ? 'Carregando mais vídeos...' : 'Carregar mais vídeos'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -476,7 +650,7 @@ export function SongsView({
               Catálogo completo ({filteredSongs.length})
             </h2>
             <p className="text-sm text-[#94A3B8]">
-              Músicas de Just Dance 1 até 2025 e sucessos do Brasil. Favorite faixas ou importe coreografias JSON compartilhadas.
+              Todos os {SONGS.filter((s) => s.editionGroup === 'JD Friends').length} vídeos de @justdancefriends7586 em destaque no topo, além do catálogo clássico de Just Dance e sucessos do Brasil.
             </p>
           </div>
 
@@ -548,7 +722,9 @@ export function SongsView({
                       : 'bg-[#121620] text-[#94A3B8] border-white/10 hover:text-[#F5F7FA]'
                   }`}
                 >
-                  {item}
+                  {item === 'JD Friends'
+                    ? `JD Friends (${SONGS.filter((s) => s.editionGroup === 'JD Friends').length})`
+                    : item}
                 </button>
               );
             })}

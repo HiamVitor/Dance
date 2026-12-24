@@ -236,8 +236,8 @@ export function evaluatePoseMove(
   motionEnergy: number
 ): number {
   if (!isPersonVisibleOnCamera(landmarks, true)) return 0;
-  // Strictly gate points on active body movement — frozen statue or still photo earns 0!
-  const moveGate = clamp01((motionEnergy - 0.015) / 0.14);
+  // Strictly gate points on active body movement — frozen statue, idle jitter, or still photo earns 0!
+  const moveGate = clamp01((motionEnergy - 0.06) / 0.18);
   if (moveGate <= 0.05) return 0;
 
   const nose = landmarks[0];
@@ -262,7 +262,7 @@ export function evaluatePoseMove(
   const wristDist = Math.hypot(lw.x - rw.x, lw.y - rw.y) / shoulderW;
   const leftSpread = Math.abs(lw.x - ls.x) / shoulderW;
   const rightSpread = Math.abs(rw.x - rs.x) / shoulderW;
-  const energyBonus = Math.min(0.36, motionEnergy * 2.8);
+  const energyBonus = Math.min(0.24, Math.max(0, motionEnergy - 0.06) * 1.4);
 
   let raw = 0;
   switch (move) {

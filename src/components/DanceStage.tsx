@@ -184,6 +184,14 @@ export function DanceStage({
   const mutedRef = useRef(false);
   const isVideoPlayingRef = useRef(false);
   const lastMediaElapsedRef = useRef(0);
+  const lastElapsedPushRef = useRef(0);
+  const lastDetectAtRef = useRef(0);
+  const lastFramingStatusRef = useRef<FramingStatus>('missing');
+  const lastBodyInFrameRef = useRef(false);
+  const finishSongRef = useRef<() => void>(() => {});
+  const captureYtDurationRef = useRef<(sec: number | undefined | null) => void>(() => {});
+  const startYouTubePlaybackRef = useRef<(seekSec?: number) => void>(() => {});
+  const clearYtRetryTimersRef = useRef<() => void>(() => {});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const brightnessCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -196,6 +204,19 @@ export function DanceStage({
   const lastVideoTimeRef = useRef(-1);
   const lastLandmarksRef = useRef<ReturnType<PoseLandmarker['detectForVideo']>['landmarks'][0] | null>(null);
   const prevWristsRef = useRef<{ lx: number; ly: number; rx: number; ry: number } | null>(null);
+  const prevBodySampleRef = useRef<{
+    t: number;
+    lw: [number, number];
+    rw: [number, number];
+    le: [number, number] | null;
+    re: [number, number] | null;
+    shCenter: [number, number];
+    hipCenter: [number, number] | null;
+    la: [number, number] | null;
+    ra: [number, number] | null;
+  } | null>(null);
+  const lastBodySpeedRef = useRef(0);
+  const lastPoseMotionScoreRef = useRef(0);
   const liveEnergyRef = useRef(0);
   const liveMatchSmoothedRef = useRef(0);
   const lastMatchPushRef = useRef(0);
@@ -206,6 +227,9 @@ export function DanceStage({
   const evaluatedStepRef = useRef<Set<number>>(new Set());
   const stepTotalFramesRef = useRef(0);
   const stepPersonFramesRef = useRef(0);
+  const stepActiveFramesRef = useRef(0);
+  const stepScoreSumRef = useRef(0);
+  const stepScoreSamplesRef = useRef(0);
   const stepMaxWristVelRef = useRef(0);
   const stepMaxMotionRef = useRef(0);
   const stepMotionSumRef = useRef(0);
@@ -526,11 +550,33 @@ export function DanceStage({
   };
 
   const applyJudgment = useCallback(
-    (judgment: Judgment, step?: ChoreographyStep, hint?: string) => {
+    (judgment: Judgment, step?: ChoreographyStep, hint?: string, realPct?: number) => {
       const prev = scoreStateRef.current;
+      const ratio =
+        typeof realPct === 'number'
+          ? Math.max(0, Math.min(1, realPct / 100))
+          : judgment === 'PERFECT'
+          ? 0.9
+          : judgment === 'SUPER'
+          ? 0.68
+          : judgment === 'GOOD'
+          ? 0.48
+          : judgment === 'OK'
+          ? 0.28
+          : 0;
       const basePts =
-        judgment === 'PERFECT' ? 420 : judgment === 'SUPER' ? 300 : judgment === 'GOOD' ? 190 : judgment === 'OK' ? 95 : 0;
-      const nextCombo = judgment === 'X' ? 0 : prev.combo + 1;
+        judgment === 'PERFECT'
+          ? Math.round(320 + ratio * 120)
+          : judgment === 'SUPER'
+          ? Math.round(220 + ratio * 110)
+          : judgment === 'GOOD'
+          ? Math.round(130 + ratio * 90)
+          : judgment === 'OK'
+          ? Math.round(55 + ratio * 65)
+          : 0;
+      // Only genuinely dancing steps (GOOD/SUPER/PERFECT) grow combo; OK holds streak; X resets it
+      const nextCombo =
+        judgment === 'X' ? 0 : judgment === 'OK' ? prev.combo : prev.combo + 1;
       const mult = nextCombo >= 10 ? 1.5 : nextCombo >= 5 ? 1.25 : 1;
       const goldBonus = step?.isGold && judgment !== 'X' ? 1.35 : 1;
       const gained = Math.round(basePts * mult * goldBonus);
@@ -575,10 +621,7 @@ export function DanceStage({
         const pct = Math.round(
           Math.max(
             0,
-            Math.min(
-              100,
-              judgment === 'PERFECT' ? Math.max(82, liveMatchSmoothedRef.current) : judgment === 'SUPER' ? Math.max(66, liveMatchSmoothedRef.current) : judgment === 'GOOD' ? Math.max(48, liveMatchSmoothedRef.current) : judgment === 'OK' ? Math.max(28, liveMatchSmoothedRef.current) : liveMatchSmoothedRef.current
-            )
+            Math.min(100, typeof realPct === 'number' ? realPct : liveMatchSmoothedRef.current)
           )
         );
         timelineRef.current.push({
@@ -724,10 +767,16 @@ export function DanceStage({
     bestMoveScoreRef.current = 0;
     stepTotalFramesRef.current = 0;
     stepPersonFramesRef.current = 0;
+    stepActiveFramesRef.current = 0;
+    stepScoreSumRef.current = 0;
+    stepScoreSamplesRef.current = 0;
     stepMaxWristVelRef.current = 0;
     stepMaxMotionRef.current = 0;
     stepMotionSumRef.current = 0;
     stepMotionCountRef.current = 0;
+    prevBodySampleRef.current = null;
+    lastBodySpeedRef.current = 0;
+    lastPoseMotionScoreRef.current = 0;
     lastPersonSeenAtRef.current = 0;
     lastPresenceRef.current = 'ok';
     setCameraPresence('ok');
@@ -999,9 +1048,15 @@ export function DanceStage({
     };
   }, [baseSong.id, baseSong.title, baseSong.artist, activeYoutubeId, localMediaType]);
 
-  // Mount YouTube IFrame Player whenever a YouTube video is selected
+  // Keep latest callbacks in refs so the YouTube IFrame Player NEVER tears down mid-song
+  finishSongRef.current = finishSong;
+  captureYtDurationRef.current = captureYtDuration;
+  startYouTubePlaybackRef.current = startYouTubePlayback;
+  clearYtRetryTimersRef.current = clearYtRetryTimers;
+
+  // Mount YouTube IFrame Player ONLY when the video ID or media mode actually changes
   useEffect(() => {
-    clearYtRetryTimers();
+    clearYtRetryTimersRef.current();
     ytReadyRef.current = false;
     setYtPlaybackState(-1);
     setYtNeedsPlay(false);
@@ -1059,16 +1114,16 @@ export function DanceStage({
             } catch {
               // Ignore
             }
-            captureYtDuration(ev.target?.getDuration?.());
+            captureYtDurationRef.current(ev.target?.getDuration?.());
             if (phaseRef.current === 'playing') {
               const startAt = practiceRangeRef.current?.startSec ?? 0;
-              startYouTubePlayback(startAt);
+              startYouTubePlaybackRef.current(startAt);
             }
           },
           onStateChange: (ev) => {
             if (!alive) return;
             setYtPlaybackState(ev.data);
-            captureYtDuration(ev.target?.getDuration?.() ?? ytPlayerRef.current?.getDuration?.());
+            captureYtDurationRef.current(ev.target?.getDuration?.() ?? ytPlayerRef.current?.getDuration?.());
             if (ev.data === 1) {
               // If we were just priming audio during countdown/calibration, pause cleanly at startAt
               if (ytPrimingRef.current && phaseRef.current !== 'playing') {
@@ -1087,7 +1142,7 @@ export function DanceStage({
                 return;
               }
               ytPrimingRef.current = false;
-              clearYtRetryTimers();
+              clearYtRetryTimersRef.current();
               setYtNeedsPlay(false);
               try {
                 if (!mutedRef.current) {
@@ -1102,12 +1157,12 @@ export function DanceStage({
               }
             }
             if (ev.data === 0 && phaseRef.current === 'playing') {
-              finishSong();
+              finishSongRef.current();
             }
           },
           onError: (ev) => {
             if (!alive) return;
-            clearYtRetryTimers();
+            clearYtRetryTimersRef.current();
             setYtNeedsPlay(false);
             setYtNeedsUnmute(false);
             const code = ev?.data;
@@ -1128,7 +1183,7 @@ export function DanceStage({
 
     return () => {
       alive = false;
-      clearYtRetryTimers();
+      clearYtRetryTimersRef.current();
       ytReadyRef.current = false;
       try {
         ytPlayerRef.current?.destroy();
@@ -1138,7 +1193,7 @@ export function DanceStage({
       ytPlayerRef.current = null;
       if (ytContainerRef.current) ytContainerRef.current.innerHTML = '';
     };
-  }, [activeYoutubeId, localMediaType, finishSong, captureYtDuration, startYouTubePlayback, clearYtRetryTimers]);
+  }, [activeYoutubeId, localMediaType]);
 
   const handleApplyYoutubeUrl = useCallback(async () => {
     const id = extractYouTubeIdClient(ytInput);
@@ -1371,7 +1426,11 @@ export function DanceStage({
           }
 
           const syncedElapsed = Math.max(0, elapsed + syncOffsetRef.current / 1000);
-          setElapsedSec(syncedElapsed);
+          // Throttle elapsed UI updates to ~4Hz so React never starves the YouTube decoder
+          if (now - lastElapsedPushRef.current >= 250) {
+            lastElapsedPushRef.current = now;
+            setElapsedSec(syncedElapsed);
+          }
           if (!loopRange) {
             activeSecondsRef.current = Math.max(activeSecondsRef.current, elapsed);
           }
@@ -1402,7 +1461,9 @@ export function DanceStage({
               stepIdx = fallbackIdx >= 0 ? fallbackIdx : totalSteps - 1;
               activeStep = song.steps[stepIdx];
             }
-            setCurrentStepIdx(stepIdx);
+            if (stepIdx !== lastStepIndexRef.current) {
+              setCurrentStepIdx(stepIdx);
+            }
           }
 
           const evalKey = cycleIdx * 1000 + stepIdx;
@@ -1412,33 +1473,55 @@ export function DanceStage({
               evaluatedStepRef.current.add(prevKey);
               const prevStep = lastStepRef.current;
               if (mode !== 'tap') {
-                const totalFrames = Math.max(1, stepTotalFramesRef.current);
-                const personRatio = stepPersonFramesRef.current / totalFrames;
-                const avgMotion = stepMotionCountRef.current > 0 ? stepMotionSumRef.current / stepMotionCountRef.current : 0;
+                const totalFrames = stepTotalFramesRef.current;
+                if (totalFrames >= 6) {
+                  const personRatio = stepPersonFramesRef.current / Math.max(1, totalFrames);
+                  const activeRatio = stepActiveFramesRef.current / Math.max(1, totalFrames);
+                  const avgActiveScore =
+                    stepScoreSamplesRef.current > 0
+                      ? stepScoreSumRef.current / stepScoreSamplesRef.current
+                      : 0;
+                  const avgOverStep = stepScoreSumRef.current / Math.max(1, totalFrames);
+                  // Sustained dancing score across the entire step — single twitches can never score!
+                  const sustainedScore = Math.max(
+                    0,
+                    Math.min(1, avgActiveScore * 0.55 + avgOverStep * 0.45)
+                  );
+                  const stepPct = Math.round(sustainedScore * 100);
 
-                const personPresent =
-                  mode === 'mediapipe'
-                    ? personRatio >= 0.25 && stepPersonFramesRef.current >= 4
-                    : !lowLightRef.current && stepPersonFramesRef.current >= 3;
-                const actuallyDancing =
-                  mode === 'mediapipe'
-                    ? stepMaxWristVelRef.current >= 0.024 || avgMotion >= 0.05 || stepMaxMotionRef.current >= 0.13
-                    : avgMotion >= 0.065 || stepMaxMotionRef.current >= 0.17;
+                  const personPresent =
+                    mode === 'mediapipe'
+                      ? personRatio >= 0.35 && stepPersonFramesRef.current >= 4
+                      : !lowLightRef.current && stepPersonFramesRef.current >= 4;
+                  const actuallyDancing =
+                    stepActiveFramesRef.current >= 3 && activeRatio >= 0.25;
 
-                if (!personPresent) {
-                  applyJudgment('X', prevStep, 'Apareça na câmera para pontuar');
-                } else if (!actuallyDancing) {
-                  applyJudgment('X', prevStep, 'Dance para pontuar');
-                } else {
-                  const best = bestMoveScoreRef.current;
-                  const judgment: Judgment =
-                    best >= 0.72 ? 'PERFECT' : best >= 0.54 ? 'SUPER' : best >= 0.36 ? 'GOOD' : best >= 0.2 ? 'OK' : 'X';
-                  applyJudgment(judgment, prevStep);
+                  if (!personPresent) {
+                    applyJudgment('X', prevStep, 'Apareça na câmera para pontuar', 0);
+                  } else if (!actuallyDancing) {
+                    applyJudgment('X', prevStep, 'Dance para pontuar', stepPct);
+                  } else {
+                    const judgment: Judgment =
+                      sustainedScore >= 0.72
+                        ? 'PERFECT'
+                        : sustainedScore >= 0.54
+                        ? 'SUPER'
+                        : sustainedScore >= 0.36
+                        ? 'GOOD'
+                        : sustainedScore >= 0.22
+                        ? 'OK'
+                        : 'X';
+                    const hint = judgment === 'X' ? 'Mexa-se mais para pontuar' : undefined;
+                    applyJudgment(judgment, prevStep, hint, stepPct);
+                  }
                 }
               }
               bestMoveScoreRef.current = 0;
               stepTotalFramesRef.current = 0;
               stepPersonFramesRef.current = 0;
+              stepActiveFramesRef.current = 0;
+              stepScoreSumRef.current = 0;
+              stepScoreSamplesRef.current = 0;
               stepMaxWristVelRef.current = 0;
               stepMaxMotionRef.current = 0;
               stepMotionSumRef.current = 0;
@@ -1480,8 +1563,12 @@ export function DanceStage({
           }
 
           if (mode === 'mediapipe' && landmarkerRef.current) {
-            if (video.currentTime !== lastVideoTimeRef.current) {
+            // Cap pose inference to ~20fps so YouTube video decoding stays smooth without buffering
+            let didFreshDetect = false;
+            if (video.currentTime !== lastVideoTimeRef.current && now - lastDetectAtRef.current >= 50) {
               lastVideoTimeRef.current = video.currentTime;
+              lastDetectAtRef.current = now;
+              didFreshDetect = true;
               try {
                 const res = landmarkerRef.current.detectForVideo(video, now);
                 lastLandmarksRef.current = res.landmarks[0] ?? null;
@@ -1490,7 +1577,7 @@ export function DanceStage({
               }
             }
 
-            if (scoringActive) {
+            if (scoringActive && didFreshDetect) {
               stepTotalFramesRef.current += 1;
             }
 
@@ -1499,12 +1586,28 @@ export function DanceStage({
 
             if (lm && visible) {
               const fStatus = getFramingStatus(lm, upperBodyRef.current);
-              setFramingStatus(fStatus);
-              setBodyInFrame(fStatus === 'perfect');
+              if (lastFramingStatusRef.current !== fStatus) {
+                lastFramingStatusRef.current = fStatus;
+                setFramingStatus(fStatus);
+              }
+              const nextInFrame = fStatus === 'perfect';
+              if (lastBodyInFrameRef.current !== nextInFrame) {
+                lastBodyInFrameRef.current = nextInFrame;
+                setBodyInFrame(nextInFrame);
+              }
               lastPersonSeenAtRef.current = now;
 
               const lw = lm[15];
               const rw = lm[16];
+              const le = lm[13];
+              const re = lm[14];
+              const ls = lm[11];
+              const rs = lm[12];
+              const lh = lm[23];
+              const rh = lm[24];
+              const la = lm[27];
+              const ra = lm[28];
+
               let wristVel = 0;
               if (lw && rw) {
                 const mirrored = facingMode === 'user';
@@ -1513,12 +1616,66 @@ export function DanceStage({
                 const rx = mirrored ? (1 - rw.x) * canvas.width : rw.x * canvas.width;
                 const ry = rw.y * canvas.height;
 
-                if (prevWristsRef.current) {
-                  wristVel =
-                    Math.hypot(lw.x - prevWristsRef.current.lx, lw.y - prevWristsRef.current.ly) +
-                    Math.hypot(rw.x - prevWristsRef.current.rx, rw.y - prevWristsRef.current.ry);
+                if (didFreshDetect) {
+                  if (prevWristsRef.current) {
+                    wristVel =
+                      Math.hypot(lw.x - prevWristsRef.current.lx, lw.y - prevWristsRef.current.ly) +
+                      Math.hypot(rw.x - prevWristsRef.current.rx, rw.y - prevWristsRef.current.ry);
+                  }
+                  prevWristsRef.current = { lx: lw.x, ly: lw.y, rx: rw.x, ry: rw.y };
+
+                  // Frame-rate independent, scale-normalized body velocity (in shoulder-widths/sec)
+                  if (ls && rs) {
+                    const shoulderW = Math.max(0.08, Math.hypot(ls.x - rs.x, ls.y - rs.y));
+                    const shCenter: [number, number] = [(ls.x + rs.x) / 2, (ls.y + rs.y) / 2];
+                    const hipCenter: [number, number] | null =
+                      lh && rh && (lh.visibility ?? 0) >= 0.3 && (rh.visibility ?? 0) >= 0.3
+                        ? [(lh.x + rh.x) / 2, (lh.y + rh.y) / 2]
+                        : null;
+                    const curSample = {
+                      t: now,
+                      lw: [lw.x, lw.y] as [number, number],
+                      rw: [rw.x, rw.y] as [number, number],
+                      le: le && (le.visibility ?? 0) >= 0.35 ? ([le.x, le.y] as [number, number]) : null,
+                      re: re && (re.visibility ?? 0) >= 0.35 ? ([re.x, re.y] as [number, number]) : null,
+                      shCenter,
+                      hipCenter,
+                      la: la && (la.visibility ?? 0) >= 0.3 ? ([la.x, la.y] as [number, number]) : null,
+                      ra: ra && (ra.visibility ?? 0) >= 0.3 ? ([ra.x, ra.y] as [number, number]) : null,
+                    };
+                    const prev = prevBodySampleRef.current;
+                    if (prev) {
+                      const dt = Math.max(0.03, Math.min(0.25, (now - prev.t) / 1000));
+                      let wSum = 0;
+                      let wTotal = 0;
+                      const addJoint = (
+                        cur: [number, number] | null,
+                        prv: [number, number] | null,
+                        weight: number
+                      ) => {
+                        if (!cur || !prv) return;
+                        const speed = Math.hypot(cur[0] - prv[0], cur[1] - prv[1]) / shoulderW / dt;
+                        // Cap absurd tracking jumps so a single glitch frame never inflates score
+                        wSum += Math.min(8, speed) * weight;
+                        wTotal += weight;
+                      };
+                      const upperOnly = upperBodyRef.current;
+                      addJoint(curSample.lw, prev.lw, upperOnly ? 1.0 : 0.9);
+                      addJoint(curSample.rw, prev.rw, upperOnly ? 1.0 : 0.9);
+                      addJoint(curSample.le, prev.le, upperOnly ? 0.6 : 0.55);
+                      addJoint(curSample.re, prev.re, upperOnly ? 0.6 : 0.55);
+                      addJoint(curSample.shCenter, prev.shCenter, 0.35);
+                      if (!upperOnly) {
+                        addJoint(curSample.hipCenter, prev.hipCenter, 0.55);
+                        addJoint(curSample.la, prev.la, 0.4);
+                        addJoint(curSample.ra, prev.ra, 0.4);
+                      }
+                      const rawSpeed = wTotal > 0 ? wSum / wTotal : 0;
+                      lastBodySpeedRef.current = lastBodySpeedRef.current * 0.35 + rawSpeed * 0.65;
+                    }
+                    prevBodySampleRef.current = curSample;
+                  }
                 }
-                prevWristsRef.current = { lx: lw.x, ly: lw.y, rx: rw.x, ry: rw.y };
 
                 leftTrailRef.current.push({ x: lx, y: ly, alpha: 1 });
                 rightTrailRef.current.push({ x: rx, y: ry, alpha: 1 });
@@ -1543,38 +1700,68 @@ export function DanceStage({
 
               if (scoringActive && activeStep) {
                 absentSinceRef.current = null;
-                const motionEnergy = Math.max(liveEnergyRef.current, wristVel * 3);
-                stepPersonFramesRef.current += 1;
-                stepMaxWristVelRef.current = Math.max(stepMaxWristVelRef.current, wristVel);
-                stepMaxMotionRef.current = Math.max(stepMaxMotionRef.current, motionEnergy);
-                stepMotionSumRef.current += motionEnergy;
-                stepMotionCountRef.current += 1;
 
-                const isDancingNow =
-                  wristVel >= 0.014 || liveEnergyRef.current >= 0.045 || motion.total >= 0.05;
+                if (didFreshDetect) {
+                  const upperOnly = upperBodyRef.current;
+                  const deadzone = upperOnly ? 0.55 : 0.65;
+                  const activeSpeed = Math.max(0, lastBodySpeedRef.current - deadzone);
+                  const bodyMoveScore = Math.max(
+                    0,
+                    Math.min(1, activeSpeed / (upperOnly ? 2.4 : 2.6))
+                  );
+                  const pixelMoveScore = Math.max(0, Math.min(1, (motion.total - 0.065) / 0.28));
+                  const movementScore = Math.max(
+                    bodyMoveScore,
+                    bodyMoveScore * 0.8 + pixelMoveScore * 0.25
+                  );
+                  lastPoseMotionScoreRef.current = movementScore;
 
-                const nextPresence: 'ok' | 'not_dancing' = isDancingNow ? 'ok' : 'not_dancing';
-                if (lastPresenceRef.current !== nextPresence) {
-                  lastPresenceRef.current = nextPresence;
-                  setCameraPresence(nextPresence);
-                }
+                  stepPersonFramesRef.current += 1;
+                  stepMaxWristVelRef.current = Math.max(stepMaxWristVelRef.current, wristVel);
+                  stepMaxMotionRef.current = Math.max(stepMaxMotionRef.current, movementScore);
+                  stepMotionSumRef.current += movementScore;
+                  stepMotionCountRef.current += 1;
 
-                if (isDancingNow) {
-                  const poseScore = evaluatePoseMove(activeStep.move, lm, motionEnergy);
-                  const beatDur = (60 / Math.max(60, song.bpm)) * 2;
-                  const phaseT =
-                    ((lastStepIndexRef.current >= 0 ? lastStepIndexRef.current : 0) * 0.17 +
-                      (now * 0.001) / beatDur) %
-                    1;
-                  const refLm = syntheticPoseToLandmarks(resolveStepPose(activeStep, phaseT));
-                  const sim = comparePoseLandmarks(refLm, lm, facingMode === 'user', {
-                    upperBodyOnly: upperBodyRef.current,
-                  });
-                  liveMatchSmoothedRef.current = liveMatchSmoothedRef.current * 0.72 + sim.overallPct * 0.28;
-                  const combinedScore = Math.max(poseScore * (activeStep.customPose ? 0.55 : 1), sim.overallPct / 100);
-                  bestMoveScoreRef.current = Math.max(bestMoveScoreRef.current, combinedScore);
-                } else {
-                  liveMatchSmoothedRef.current *= 0.85;
+                  const isDancingNow = movementScore >= 0.1;
+                  const nextPresence: 'ok' | 'not_dancing' = isDancingNow ? 'ok' : 'not_dancing';
+                  if (lastPresenceRef.current !== nextPresence) {
+                    lastPresenceRef.current = nextPresence;
+                    setCameraPresence(nextPresence);
+                  }
+
+                  if (isDancingNow) {
+                    const poseScore = evaluatePoseMove(activeStep.move, lm, movementScore * 0.3);
+                    const beatDur = (60 / Math.max(60, song.bpm)) * 2;
+                    const phaseT =
+                      ((lastStepIndexRef.current >= 0 ? lastStepIndexRef.current : 0) * 0.17 +
+                        (now * 0.001) / beatDur) %
+                      1;
+                    const refLm = syntheticPoseToLandmarks(resolveStepPose(activeStep, phaseT));
+                    const sim = comparePoseLandmarks(refLm, lm, facingMode === 'user', {
+                      upperBodyOnly: upperOnly,
+                    });
+                    const simScore = sim.overallPct / 100;
+                    const hasRealCustomPose = Boolean(
+                      activeStep.customPose?.start && activeStep.customPose?.end
+                    );
+                    // On real AI/MP4-extracted choreography, blend movement + pose match.
+                    // On generic YouTube steps, drive score primarily by real dancing movement.
+                    const frameScore = hasRealCustomPose
+                      ? Math.max(0, Math.min(1, movementScore * 0.55 + simScore * 0.45))
+                      : Math.max(
+                          0,
+                          Math.min(1, movementScore * 0.8 + Math.max(poseScore, simScore) * 0.2)
+                        );
+                    stepActiveFramesRef.current += 1;
+                    stepScoreSumRef.current += frameScore;
+                    stepScoreSamplesRef.current += 1;
+                    liveMatchSmoothedRef.current =
+                      liveMatchSmoothedRef.current * 0.65 + frameScore * 100 * 0.35;
+                  } else {
+                    // Rapidly drop HUD % to 0 when the user stops moving
+                    liveMatchSmoothedRef.current =
+                      liveMatchSmoothedRef.current < 3 ? 0 : liveMatchSmoothedRef.current * 0.65;
+                  }
                 }
 
                 if (now - lastMatchPushRef.current > 150) {
@@ -1608,8 +1795,17 @@ export function DanceStage({
               }
             } else {
               prevWristsRef.current = null;
-              setFramingStatus('missing');
-              setBodyInFrame(false);
+              prevBodySampleRef.current = null;
+              lastBodySpeedRef.current = 0;
+              lastPoseMotionScoreRef.current = 0;
+              if (lastFramingStatusRef.current !== 'missing') {
+                lastFramingStatusRef.current = 'missing';
+                setFramingStatus('missing');
+              }
+              if (lastBodyInFrameRef.current !== false) {
+                lastBodyInFrameRef.current = false;
+                setBodyInFrame(false);
+              }
               if (scoringActive) {
                 liveMatchSmoothedRef.current *= 0.7;
                 if (lastPresenceRef.current !== 'no_person') {
@@ -1659,8 +1855,11 @@ export function DanceStage({
               }
             }
           } else if (mode === 'motion') {
-            const hasActiveMotion = !lowLightRef.current && motion.total >= 0.055;
-            setBodyInFrame(hasActiveMotion);
+            const hasActiveMotion = !lowLightRef.current && motion.total >= 0.085;
+            if (lastBodyInFrameRef.current !== hasActiveMotion) {
+              lastBodyInFrameRef.current = hasActiveMotion;
+              setBodyInFrame(hasActiveMotion);
+            }
             const ringR = Math.min(canvas.width, canvas.height) * (0.22 + liveEnergyRef.current * 0.14);
             ctx.beginPath();
             ctx.arc(canvas.width / 2, canvas.height / 2, ringR, 0, Math.PI * 2);
@@ -1701,7 +1900,32 @@ export function DanceStage({
                   lastPresenceRef.current = 'ok';
                   setCameraPresence('ok');
                 }
+                const m = activeStep.move;
+                const zoneRaw =
+                  m === 'side_step_left' || m === 'ymca_c'
+                    ? motion.left * 0.75 + motion.total * 0.45
+                    : m === 'side_step_right' || m === 'assim_heart'
+                    ? motion.right * 0.75 + motion.total * 0.45
+                    : m === 'hands_up_jump' ||
+                      m === 'double_wave' ||
+                      m === 'clap_high' ||
+                      m === 'nossa_hands' ||
+                      m === 'ymca_y' ||
+                      m === 'ymca_a' ||
+                      m === 'star_jump'
+                    ? motion.upper * 0.75 + motion.total * 0.45
+                    : motion.total * 1.15;
+                const frameScore = Math.max(0, Math.min(1, (zoneRaw - 0.085) / 0.28));
+                if (frameScore >= 0.1) {
+                  stepActiveFramesRef.current += 1;
+                  stepScoreSumRef.current += frameScore;
+                  stepScoreSamplesRef.current += 1;
+                }
+                liveMatchSmoothedRef.current =
+                  liveMatchSmoothedRef.current * 0.72 + frameScore * 100 * 0.28;
               } else {
+                liveMatchSmoothedRef.current =
+                  liveMatchSmoothedRef.current < 3 ? 0 : liveMatchSmoothedRef.current * 0.75;
                 if (lastPresenceRef.current !== 'not_dancing') {
                   lastPresenceRef.current = 'not_dancing';
                   setCameraPresence('not_dancing');
@@ -1713,23 +1937,9 @@ export function DanceStage({
                 }
               }
 
-              if (!lowLightRef.current && motion.total >= 0.065) {
-                const m = activeStep.move;
-                const zoneScore =
-                  m === 'side_step_left' || m === 'ymca_c'
-                    ? motion.left * 0.9 + motion.total * 0.3
-                    : m === 'side_step_right' || m === 'assim_heart'
-                    ? motion.right * 0.9 + motion.total * 0.3
-                    : m === 'hands_up_jump' ||
-                      m === 'double_wave' ||
-                      m === 'clap_high' ||
-                      m === 'nossa_hands' ||
-                      m === 'ymca_y' ||
-                      m === 'ymca_a' ||
-                      m === 'star_jump'
-                    ? motion.upper * 0.9 + motion.total * 0.3
-                    : motion.total * 1.15;
-                bestMoveScoreRef.current = Math.max(bestMoveScoreRef.current, Math.min(1, zoneScore));
+              if (now - lastMatchPushRef.current > 150) {
+                lastMatchPushRef.current = now;
+                setLiveMatchPct(Math.round(liveMatchSmoothedRef.current));
               }
             } else if (currentPhase === 'paused' && autoPausedRef.current) {
               if (hasActiveMotion) {
@@ -2264,20 +2474,22 @@ export function DanceStage({
             </div>
           )}
 
-          {/* Subtle waiting indicator while video loads before scoring starts */}
+          {/* Subtle waiting / buffering indicator cleanly above YouTube scrubber */}
           {phase === 'playing' && waitingForVideo && !ytNeedsPlay && (
-            <div className="pointer-events-none absolute bottom-14 left-1/2 -translate-x-1/2 z-30">
+            <div className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 z-30">
               <div className="inline-flex items-center gap-2 rounded-full bg-[#0B0D12]/85 border border-white/15 px-4 py-1.5 text-xs font-medium text-[#E2E8F0] backdrop-blur-sm whitespace-nowrap">
                 <Loader2 size={13} className="animate-spin text-[#F5B700]" />
-                Aguardando o vídeo começar para contar pontos...
+                {lastMediaElapsedRef.current < 1
+                  ? 'Aguardando o vídeo começar para contar pontos...'
+                  : 'Vídeo carregando — pontuação pausada'}
               </div>
             </div>
           )}
 
-          {/* Authentic Just Dance Top-Left Score & Star Bar */}
+          {/* Authentic Just Dance Top-Left Score & Star Bar — kept below YouTube title band */}
           <div
             className={`pointer-events-none absolute left-3 sm:left-4 z-20 space-y-1.5 min-w-[168px] sm:min-w-[218px] transition-[top] duration-200 ${
-              activeYoutubeId && !localMediaType && ytPlaybackState !== 1
+              activeYoutubeId && !localMediaType
                 ? 'top-14 sm:top-16'
                 : 'top-3 sm:top-4'
             }`}
@@ -2340,9 +2552,17 @@ export function DanceStage({
                   Superstar!
                 </span>
               ) : null}
-              {phase === 'playing' && liveMatchPct > 0 && trackingMode === 'mediapipe' && (
-                <span className="ml-auto font-mono text-[10px] font-extrabold text-[#FDE047] tabular-nums">
-                  IA {liveMatchPct}%
+              {phase === 'playing' && trackingMode !== 'tap' && (
+                <span
+                  className={`ml-auto font-mono text-[10px] font-extrabold tabular-nums ${
+                    liveMatchPct >= 68
+                      ? 'text-[#10B981]'
+                      : liveMatchPct >= 36
+                      ? 'text-[#FDE047]'
+                      : 'text-[#94A3B8]'
+                  }`}
+                >
+                  {currentStep?.customPose ? 'IA' : 'MOV'} {liveMatchPct}%
                 </span>
               )}
             </div>

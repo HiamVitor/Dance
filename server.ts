@@ -84,6 +84,18 @@ interface YouTubeVideoMeta {
   author: string;
   thumbnailUrl: string;
   watchUrl: string;
+  durationSec?: number;
+  durationText?: string;
+  viewsText?: string;
+  publishedText?: string;
+}
+
+interface YouTubeArtistMeta {
+  name: string;
+  avatarUrl?: string;
+  bannerUrl?: string;
+  handle?: string;
+  metaText?: string;
 }
 
 const youtubeOembedCache = new Map<string, { expiresAt: number; data: YouTubeVideoMeta | null }>();
@@ -515,31 +527,305 @@ async function startServer() {
     res.json({ ok: true, video: meta });
   });
 
-  // Fast real YouTube dance video search verified via oEmbed (10-min cache)
-  const ytSearchCache = new Map<string, { expiresAt: number; results: YouTubeVideoMeta[] }>();
+  // Full real YouTube search returning covers, durations, views, artist card, and pagination (10-min cache)
+  interface CachedYtSearchPage {
+    expiresAt: number;
+    results: YouTubeVideoMeta[];
+    artist: YouTubeArtistMeta | null;
+    nextToken: string | null;
+  }
+  interface YtContinuationSession {
+    expiresAt: number;
+    apiKey: string;
+    clientVersion: string;
+    continuation: string;
+    seenIds: Set<string>;
+  }
+  const ytSearchCache = new Map<string, CachedYtSearchPage>();
+  const ytContinuations = new Map<string, YtContinuationSession>();
+
+  const parseDurationText = (raw?: string): number | undefined => {
+    if (!raw) return undefined;
+    const parts = raw
+      .trim()
+      .split(':')
+      .map((n) => Number(n));
+    if (parts.some((n) => !Number.isFinite(n) || n < 0)) return undefined;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return undefined;
+  };
+
+  const getRunsText = (node: unknown): string => {
+    if (!node || typeof node !== 'object') return '';
+    const obj = node as { simpleText?: unknown; runs?: Array<{ text?: unknown }> };
+    if (typeof obj.simpleText === 'string') return obj.simpleText.trim();
+    if (Array.isArray(obj.runs)) {
+      return obj.runs
+        .map((r) => (typeof r?.text === 'string' ? r.text : ''))
+        .join('')
+        .trim();
+    }
+    return '';
+  };
+
+  const pickBestThumbnail = (videoId: string, thumbs?: Array<{ url?: string; width?: number }>): string => {
+    if (Array.isArray(thumbs) && thumbs.length > 0) {
+      const sorted = [...thumbs]
+        .filter((t): t is { url: string; width?: number } => typeof t?.url === 'string' && t.url.startsWith('https://'))
+        .sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
+      if (sorted[0]?.url) return sorted[0].url;
+    }
+    return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  };
+
+  const extractVideosFromTree = (root: unknown, seenIds: Set<string>): YouTubeVideoMeta[] => {
+    const out: YouTubeVideoMeta[] = [];
+    const stack: unknown[] = [root];
+    while (stack.length > 0 && out.length < 48) {
+      const cur = stack.pop();
+      if (!cur || typeof cur !== 'object') continue;
+      if (Array.isArray(cur)) {
+        for (let i = cur.length - 1; i >= 0; i--) stack.push(cur[i]);
+        continue;
+      }
+      const obj = cur as Record<string, unknown>;
+      if (obj.videoRenderer && typeof obj.videoRenderer === 'object') {
+        const vr = obj.videoRenderer as {
+          videoId?: string;
+          title?: unknown;
+          ownerText?: unknown;
+          longBylineText?: unknown;
+          shortBylineText?: unknown;
+          lengthText?: unknown;
+          shortViewCountText?: unknown;
+          viewCountText?: unknown;
+          publishedTimeText?: unknown;
+          thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> };
+        };
+        const vid = typeof vr.videoId === 'string' ? vr.videoId : '';
+        if (vid && /^[a-zA-Z0-9_-]{11}$/.test(vid) && !seenIds.has(vid)) {
+          seenIds.add(vid);
+          const durationText = getRunsText(vr.lengthText) || undefined;
+          const title = getRunsText(vr.title) || 'Vídeo do YouTube';
+          const author =
+            getRunsText(vr.ownerText) ||
+            getRunsText(vr.longBylineText) ||
+            getRunsText(vr.shortBylineText) ||
+            'YouTube';
+          const viewsText = getRunsText(vr.shortViewCountText) || getRunsText(vr.viewCountText) || undefined;
+          const publishedText = getRunsText(vr.publishedTimeText) || undefined;
+          out.push({
+            videoId: vid,
+            title,
+            author,
+            thumbnailUrl: pickBestThumbnail(vid, vr.thumbnail?.thumbnails),
+            watchUrl: `https://www.youtube.com/watch?v=${vid}`,
+            durationSec: parseDurationText(durationText),
+            durationText,
+            viewsText,
+            publishedText,
+          });
+        }
+        continue;
+      }
+      const values = Object.values(obj);
+      for (let i = values.length - 1; i >= 0; i--) {
+        if (values[i] && typeof values[i] === 'object') stack.push(values[i]);
+      }
+    }
+    return out;
+  };
+
+  const extractContinuationToken = (root: unknown): string | null => {
+    const stack: unknown[] = [root];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (!cur || typeof cur !== 'object') continue;
+      if (Array.isArray(cur)) {
+        for (let i = cur.length - 1; i >= 0; i--) stack.push(cur[i]);
+        continue;
+      }
+      const obj = cur as Record<string, unknown>;
+      const cir = obj.continuationItemRenderer as
+        | { continuationEndpoint?: { continuationCommand?: { token?: string } } }
+        | undefined;
+      const tok = cir?.continuationEndpoint?.continuationCommand?.token;
+      if (typeof tok === 'string' && tok.length > 10) return tok;
+      const values = Object.values(obj);
+      for (let i = values.length - 1; i >= 0; i--) {
+        if (values[i] && typeof values[i] === 'object') stack.push(values[i]);
+      }
+    }
+    return null;
+  };
+
+  const extractArtistMeta = (root: unknown): YouTubeArtistMeta | null => {
+    const stack: unknown[] = [root];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (!cur || typeof cur !== 'object') continue;
+      if (Array.isArray(cur)) {
+        for (let i = cur.length - 1; i >= 0; i--) stack.push(cur[i]);
+        continue;
+      }
+      const obj = cur as Record<string, unknown>;
+      if (obj.officialCardViewModel && typeof obj.officialCardViewModel === 'object') {
+        const card = obj.officialCardViewModel as {
+          header?: {
+            pageHeaderViewModel?: {
+              title?: { dynamicTextViewModel?: { text?: { content?: string } } };
+              metadata?: {
+                contentMetadataViewModel?: {
+                  metadataRows?: Array<{ metadataParts?: Array<{ text?: { content?: string } }> }>;
+                };
+              };
+            };
+          };
+        };
+        const hdr = card.header?.pageHeaderViewModel;
+        const name = hdr?.title?.dynamicTextViewModel?.text?.content?.trim();
+        if (name) {
+          const rows = hdr?.metadata?.contentMetadataViewModel?.metadataRows ?? [];
+          const parts = rows
+            .flatMap((r) => (r.metadataParts ?? []).map((p) => p.text?.content?.trim() ?? ''))
+            .filter(Boolean);
+          const handle = parts.find((p) => p.startsWith('@'));
+          const metaParts = parts.filter((p) => p !== handle);
+          const serialized = JSON.stringify(card);
+          const avatarMatch = serialized.match(/https:\/\/yt3\.ggpht\.com\/[^"]+/);
+          const bannerMatch = serialized.match(/https:\/\/yt3\.googleusercontent\.com\/[^"]+/);
+          return {
+            name,
+            handle,
+            metaText: metaParts.length > 0 ? metaParts.join(' · ') : undefined,
+            avatarUrl: avatarMatch?.[0],
+            bannerUrl: bannerMatch?.[0],
+          };
+        }
+      }
+      if (obj.channelRenderer && typeof obj.channelRenderer === 'object') {
+        const cr = obj.channelRenderer as {
+          title?: unknown;
+          subscriberCountText?: unknown;
+          videoCountText?: unknown;
+          thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> };
+        };
+        const name = getRunsText(cr.title);
+        if (name) {
+          const rawUrl = cr.thumbnail?.thumbnails?.slice(-1)[0]?.url;
+          const avatarUrl = rawUrl
+            ? rawUrl.startsWith('//')
+              ? `https:${rawUrl}`
+              : rawUrl
+            : undefined;
+          const subs = getRunsText(cr.subscriberCountText);
+          const vids = getRunsText(cr.videoCountText);
+          return {
+            name,
+            avatarUrl: avatarUrl && avatarUrl.startsWith('https://') ? avatarUrl : undefined,
+            metaText: [subs, vids].filter(Boolean).join(' · ') || undefined,
+          };
+        }
+      }
+      const values = Object.values(obj);
+      for (let i = values.length - 1; i >= 0; i--) {
+        if (values[i] && typeof values[i] === 'object') stack.push(values[i]);
+      }
+    }
+    return null;
+  };
+
+  const storeContinuation = (session: Omit<YtContinuationSession, 'expiresAt'>): string => {
+    const now = Date.now();
+    if (ytContinuations.size > 150) {
+      for (const [k, v] of ytContinuations) {
+        if (v.expiresAt < now || ytContinuations.size > 120) ytContinuations.delete(k);
+      }
+    }
+    const token = crypto.randomBytes(12).toString('hex');
+    ytContinuations.set(token, { ...session, expiresAt: now + 15 * 60 * 1000 });
+    return token;
+  };
 
   app.get('/api/youtube/search', async (req, res) => {
-    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    if (rawToken) {
+      const session = ytContinuations.get(rawToken);
+      if (!session || session.expiresAt < Date.now()) {
+        ytContinuations.delete(rawToken);
+        res.status(410).json({ ok: false, message: 'Sessão de busca expirada. Pesquise novamente.' });
+        return;
+      }
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 7000);
+        const contRes = await fetch(`https://www.youtube.com/youtubei/v1/search?key=${encodeURIComponent(session.apiKey)}`, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+          },
+          body: JSON.stringify({
+            context: {
+              client: { clientName: 'WEB', clientVersion: session.clientVersion, hl: 'pt-BR', gl: 'BR' },
+            },
+            continuation: session.continuation,
+          }),
+        });
+        clearTimeout(timeout);
+        if (!contRes.ok) {
+          res.status(502).json({ ok: false, message: 'Não foi possível carregar mais vídeos agora.' });
+          return;
+        }
+        const json = await contRes.json();
+        const results = extractVideosFromTree(json, session.seenIds);
+        const nextCont = extractContinuationToken(json);
+        let nextToken: string | null = null;
+        if (nextCont && results.length > 0) {
+          session.continuation = nextCont;
+          session.expiresAt = Date.now() + 15 * 60 * 1000;
+          nextToken = rawToken;
+        } else {
+          ytContinuations.delete(rawToken);
+        }
+        res.json({ ok: true, results, nextToken });
+        return;
+      } catch (err) {
+        console.error('YouTube search continuation error:', err);
+        res.status(502).json({ ok: false, message: 'Erro ao carregar mais vídeos.' });
+        return;
+      }
+    }
+
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
     if (!rawQ) {
-      res.status(400).json({ ok: false, message: 'Digite o nome da música ou coreografia.' });
+      res.status(400).json({ ok: false, message: 'Digite o nome da música ou do cantor.' });
       return;
     }
 
     const cacheKey = rawQ.toLowerCase();
     const cached = ytSearchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      res.json({ ok: true, results: cached.results });
+      res.json({
+        ok: true,
+        results: cached.results,
+        artist: cached.artist,
+        nextToken: cached.nextToken,
+      });
       return;
     }
 
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
+      const timeout = setTimeout(() => controller.abort(), 7500);
       const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(rawQ)}`;
       const htmlRes = await fetch(searchUrl, {
         signal: controller.signal,
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
           'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
         },
       });
@@ -554,26 +840,53 @@ async function startServer() {
       }
 
       const html = await htmlRes.text();
-      const candidateIds = new Set<string>();
-      const regex = /"videoId":"([a-zA-Z0-9_-]{11})"/g;
-      let match: RegExpExecArray | null;
-      while ((match = regex.exec(html)) !== null && candidateIds.size < 12) {
-        candidateIds.add(match[1]);
+      const seenIds = new Set<string>();
+      let results: YouTubeVideoMeta[] = [];
+      let artist: YouTubeArtistMeta | null = null;
+      let nextToken: string | null = null;
+
+      const dataMatch = html.match(/var ytInitialData = (\{[\s\S]*?\});<\/script>/);
+      if (dataMatch) {
+        try {
+          const parsed = JSON.parse(dataMatch[1]);
+          artist = extractArtistMeta(parsed);
+          results = extractVideosFromTree(parsed, seenIds);
+          const apiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
+          const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1] || '2.20261222.00.00';
+          const cont = extractContinuationToken(parsed);
+          if (apiKey && cont && results.length > 0) {
+            nextToken = storeContinuation({ apiKey, clientVersion, continuation: cont, seenIds });
+          }
+        } catch {
+          // Fallback to regex below
+        }
       }
 
-      const ids = Array.from(candidateIds);
-      const verified = (await Promise.all(ids.map((id) => fetchYouTubeOembed(id)))).filter(
-        (v): v is YouTubeVideoMeta => v !== null
-      );
-      const results = verified.slice(0, 6);
+      // Fallback safety if ytInitialData structure changes
+      if (results.length === 0) {
+        const regex = /"videoId":"([a-zA-Z0-9_-]{11})"/g;
+        let match: RegExpExecArray | null;
+        while ((match = regex.exec(html)) !== null && seenIds.size < 20) {
+          seenIds.add(match[1]);
+        }
+        const ids = Array.from(seenIds);
+        results = (await Promise.all(ids.map((id) => fetchYouTubeOembed(id)))).filter(
+          (v): v is YouTubeVideoMeta => v !== null
+        );
+      }
 
-      if (ytSearchCache.size > 200) {
+      if (ytSearchCache.size > 150) {
         const firstKey = ytSearchCache.keys().next().value;
         if (firstKey) ytSearchCache.delete(firstKey);
       }
-      ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, results });
+      ytSearchCache.set(cacheKey, {
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        results,
+        artist,
+        nextToken,
+      });
 
-      res.json({ ok: true, results });
+      res.json({ ok: true, results, artist, nextToken });
     } catch (err) {
       console.error('YouTube search error:', err);
       res.status(502).json({

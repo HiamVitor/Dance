@@ -7,6 +7,26 @@ export interface YouTubeVideoMeta {
   author: string;
   thumbnailUrl: string;
   watchUrl: string;
+  durationSec?: number;
+  durationText?: string;
+  viewsText?: string;
+  publishedText?: string;
+}
+
+export interface YouTubeArtistMeta {
+  name: string;
+  avatarUrl?: string;
+  bannerUrl?: string;
+  handle?: string;
+  metaText?: string;
+}
+
+export interface YouTubeSearchResponse {
+  ok: boolean;
+  results?: YouTubeVideoMeta[];
+  artist?: YouTubeArtistMeta | null;
+  nextToken?: string | null;
+  message?: string;
 }
 
 export interface AiSyncProgressInfo {
@@ -599,13 +619,17 @@ export function buildQuickYouTubeSong(video: YouTubeVideoMeta): {
   song: Song;
   aiRecord: AiChoreoRecord;
 } {
+  const durationSec =
+    video.durationSec && Number.isFinite(video.durationSec) && video.durationSec >= 15
+      ? Math.min(600, Math.round(video.durationSec))
+      : 180;
   const aiRecord = buildLocalFallbackChoreo({
     videoId: video.videoId,
     title: video.title,
     author: video.author,
-    durationSec: 180,
+    durationSec,
     thumbnailUrl: video.thumbnailUrl,
   });
-  const song = buildCustomSongFromYouTube(video, aiRecord, 180);
+  const song = buildCustomSongFromYouTube(video, aiRecord, durationSec);
   return { song, aiRecord };
 }

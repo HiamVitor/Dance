@@ -437,8 +437,8 @@ const JD_FRIENDS_SONGS: Song[] = JUST_DANCE_FRIENDS_VIDEOS.map(([videoId, title,
 });
 
 export const SONGS: Song[] = [
-  ...BASE_SONGS,
   ...JD_FRIENDS_SONGS,
+  ...BASE_SONGS,
 ];
 
 export const HERO_IMAGE = heroDanceStageImg;

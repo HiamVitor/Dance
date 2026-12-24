@@ -44,6 +44,8 @@ import {
   getChoreoCycleDuration,
   loadYouTubeIframeApi,
   resolveYouTubeOEmbedClient,
+  YouTubeArtistMeta,
+  YouTubeSearchResponse,
   YTPlayerInstance,
   YouTubeVideoMeta,
 } from '../lib/youtubeChoreo';
@@ -174,6 +176,9 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
   const [inputUrl, setInputUrl] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<YouTubeVideoMeta[]>([]);
+  const [searchArtist, setSearchArtist] = useState<YouTubeArtistMeta | null>(null);
+  const [searchNextToken, setSearchNextToken] = useState<string | null>(null);
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
   const [searching, setSearching] = useState(false);
   const [resolvingUrl, setResolvingUrl] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
@@ -391,8 +396,10 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
     setPickerError(null);
     setSearching(true);
     setSearchResults([]);
+    setSearchArtist(null);
+    setSearchNextToken(null);
     const runPresetFallback = (note: string) => {
-      const presetMatches = searchPresetYouTubeSongs(q, 8).map((p) => ({
+      const presetMatches = searchPresetYouTubeSongs(q, 80).map((p) => ({
         videoId: p.videoId,
         title: p.title,
         author: p.artist,
@@ -408,7 +415,7 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
     };
     try {
       if (window.location.hostname.endsWith('github.io')) {
-        runPresetFallback('Mostrando vídeos verificados. Para outras músicas, cole o link do YouTube acima!');
+        runPresetFallback('Mostrando todos os vídeos verificados encontrados. Para outras músicas, cole o link do YouTube acima!');
         return;
       }
       const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
@@ -417,16 +424,45 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
         runPresetFallback('Busca online indisponível sem servidor — mostrando vídeos verificados.');
         return;
       }
-      const data = (await res.json()) as { ok: boolean; results?: YouTubeVideoMeta[]; message?: string };
+      const data = (await res.json()) as YouTubeSearchResponse;
       if (!data.ok || !data.results || data.results.length === 0) {
         runPresetFallback(data.message || 'Nenhum vídeo extra encontrado — mostrando sugestões verificadas.');
         return;
       }
       setSearchResults(data.results);
+      setSearchArtist(data.artist ?? null);
+      setSearchNextToken(data.nextToken ?? null);
     } catch {
       runPresetFallback('Busca online indisponível — mostrando vídeos verificados.');
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleLoadMoreSearch = async () => {
+    if (!searchNextToken || loadingMoreSearch) return;
+    setLoadingMoreSearch(true);
+    try {
+      const res = await fetch(`/api/youtube/search?token=${encodeURIComponent(searchNextToken)}`);
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        setSearchNextToken(null);
+        return;
+      }
+      const data = (await res.json()) as YouTubeSearchResponse;
+      if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
+        setSearchResults((prev) => {
+          const seen = new Set(prev.map((v) => v.videoId));
+          return [...prev, ...data.results!.filter((v) => !seen.has(v.videoId))];
+        });
+        setSearchNextToken(data.nextToken ?? null);
+      } else {
+        setSearchNextToken(null);
+      }
+    } catch {
+      setSearchNextToken(null);
+    } finally {
+      setLoadingMoreSearch(false);
     }
   };
 
@@ -1290,29 +1326,90 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
               </div>
             )}
 
+            {searchArtist && (
+              <div className="flex items-center gap-3 rounded-xl bg-[#0B0D12] border border-white/12 p-3">
+                {searchArtist.avatarUrl && (
+                  <img
+                    src={searchArtist.avatarUrl}
+                    alt={searchArtist.name}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                    className="h-12 w-12 rounded-full object-cover border border-[#3B82F6]/60 bg-black shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-[#F5F7FA] truncate">{searchArtist.name}</div>
+                  <div className="text-[11px] text-[#94A3B8] truncate">
+                    {[searchArtist.handle, searchArtist.metaText].filter(Boolean).join(' · ') || 'Canal no YouTube'}
+                  </div>
+                </div>
+                {searchResults.length > 0 && (
+                  <span className="text-[11px] text-[#94A3B8] tabular-nums shrink-0">
+                    {searchResults.length} vídeos
+                  </span>
+                )}
+              </div>
+            )}
+
             {searchResults.length > 0 && (
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {searchResults.map((vid) => (
-                  <button
-                    key={vid.videoId}
-                    type="button"
-                    onClick={() => openYouTubeVideo(vid)}
-                    className="group text-left rounded-xl bg-[#0B0D12] border border-white/10 overflow-hidden hover:border-[#FF4D5A]/60 transition cursor-pointer"
-                  >
-                    <div className="aspect-video bg-black overflow-hidden relative">
-                      <img
-                        src={vid.thumbnailUrl}
-                        alt={vid.title}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover group-hover:scale-[1.03] transition"
-                      />
-                    </div>
-                    <div className="p-3 space-y-0.5">
-                      <div className="text-xs font-semibold text-[#F5F7FA] line-clamp-2">{vid.title}</div>
-                      <div className="text-[11px] text-[#94A3B8] truncate">{vid.author}</div>
-                    </div>
-                  </button>
-                ))}
+              <div className="space-y-3">
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {searchResults.map((vid) => (
+                    <button
+                      key={vid.videoId}
+                      type="button"
+                      onClick={() => openYouTubeVideo(vid)}
+                      className="group text-left rounded-xl bg-[#0B0D12] border border-white/10 overflow-hidden hover:border-[#FF4D5A]/60 transition cursor-pointer flex flex-col"
+                    >
+                      <div className="aspect-video bg-black overflow-hidden relative">
+                        <img
+                          src={vid.thumbnailUrl || `https://i.ytimg.com/vi/${vid.videoId}/hqdefault.jpg`}
+                          alt={vid.title}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          onError={(e) => {
+                            const fallback = `https://i.ytimg.com/vi/${vid.videoId}/hqdefault.jpg`;
+                            if (e.currentTarget.src !== fallback) {
+                              e.currentTarget.src = fallback;
+                            }
+                          }}
+                          className="h-full w-full object-cover group-hover:scale-[1.03] transition"
+                        />
+                        {vid.durationText && (
+                          <span className="absolute bottom-2 left-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white tabular-nums">
+                            {vid.durationText}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3 space-y-1 flex-1 flex flex-col justify-between">
+                        <div className="text-xs font-semibold text-[#F5F7FA] line-clamp-2">{vid.title}</div>
+                        <div className="space-y-0.5">
+                          <div className="text-[11px] text-[#CBD5E1] truncate">{vid.author}</div>
+                          {(vid.viewsText || vid.publishedText) && (
+                            <div className="text-[10px] text-[#64748B] truncate">
+                              {[vid.viewsText, vid.publishedText].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                {searchNextToken && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreSearch}
+                      disabled={loadingMoreSearch}
+                      className="min-h-[40px] px-4 rounded-xl bg-white/8 border border-white/15 text-xs font-semibold text-[#F5F7FA] hover:bg-white/14 disabled:opacity-60 inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      {loadingMoreSearch && <Loader2 size={14} className="animate-spin" />}
+                      {loadingMoreSearch ? 'Carregando mais...' : 'Carregar mais vídeos'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </form>
