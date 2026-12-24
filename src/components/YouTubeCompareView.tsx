@@ -44,8 +44,8 @@ import {
   getChoreoCycleDuration,
   loadYouTubeIframeApi,
   resolveYouTubeOEmbedClient,
+  searchYouTubeVideosClient,
   YouTubeArtistMeta,
-  YouTubeSearchResponse,
   YTPlayerInstance,
   YouTubeVideoMeta,
 } from '../lib/youtubeChoreo';
@@ -414,24 +414,14 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
       }
     };
     try {
-      if (window.location.hostname.endsWith('github.io')) {
-        runPresetFallback('Mostrando todos os vídeos verificados encontrados. Para outras músicas, cole o link do YouTube acima!');
+      const liveRes = await searchYouTubeVideosClient(q);
+      if (liveRes.ok && Array.isArray(liveRes.results) && liveRes.results.length > 0) {
+        setSearchResults(liveRes.results);
+        setSearchArtist(liveRes.artist ?? null);
+        setSearchNextToken(liveRes.nextToken ?? null);
         return;
       }
-      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
-      const ct = res.headers.get('content-type') || '';
-      if (!res.ok || !ct.includes('application/json')) {
-        runPresetFallback('Busca online indisponível sem servidor — mostrando vídeos verificados.');
-        return;
-      }
-      const data = (await res.json()) as YouTubeSearchResponse;
-      if (!data.ok || !data.results || data.results.length === 0) {
-        runPresetFallback(data.message || 'Nenhum vídeo extra encontrado — mostrando sugestões verificadas.');
-        return;
-      }
-      setSearchResults(data.results);
-      setSearchArtist(data.artist ?? null);
-      setSearchNextToken(data.nextToken ?? null);
+      runPresetFallback('Busca online indisponível agora — mostrando vídeos verificados.');
     } catch {
       runPresetFallback('Busca online indisponível — mostrando vídeos verificados.');
     } finally {
@@ -443,13 +433,7 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
     if (!searchNextToken || loadingMoreSearch) return;
     setLoadingMoreSearch(true);
     try {
-      const res = await fetch(`/api/youtube/search?token=${encodeURIComponent(searchNextToken)}`);
-      const ct = res.headers.get('content-type') || '';
-      if (!res.ok || !ct.includes('application/json')) {
-        setSearchNextToken(null);
-        return;
-      }
-      const data = (await res.json()) as YouTubeSearchResponse;
+      const data = await searchYouTubeVideosClient(searchQuery, { nextToken: searchNextToken });
       if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
         setSearchResults((prev) => {
           const seen = new Set(prev.map((v) => v.videoId));
@@ -459,8 +443,6 @@ export function YouTubeCompareView({ onSaveCustomSong }: YouTubeCompareViewProps
       } else {
         setSearchNextToken(null);
       }
-    } catch {
-      setSearchNextToken(null);
     } finally {
       setLoadingMoreSearch(false);
     }

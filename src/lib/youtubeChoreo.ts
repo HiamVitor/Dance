@@ -353,7 +353,6 @@ export async function findBestYouTubeForSong(
       watchUrl: `https://www.youtube.com/watch?v=${presetId}`,
     };
   }
-  if (isStaticGitHubHost()) return null;
   const key = `${title.toLowerCase().trim()}|${artist.toLowerCase().trim()}`;
   if (searchMemoryCache.has(key)) return searchMemoryCache.get(key) ?? null;
 
@@ -364,13 +363,9 @@ export async function findBestYouTubeForSong(
 
   for (const q of queries) {
     try {
-      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
-      if (!res.ok) continue;
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) return null;
-      const data = (await res.json()) as { ok: boolean; results?: YouTubeVideoMeta[] };
-      if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
-        const chosen = data.results[0];
+      const res = await searchYouTubeVideosClient(q);
+      if (res.ok && Array.isArray(res.results) && res.results.length > 0) {
+        const chosen = res.results[0];
         searchMemoryCache.set(key, chosen);
         return chosen;
       }
@@ -381,6 +376,200 @@ export async function findBestYouTubeForSong(
 
   searchMemoryCache.set(key, null);
   return null;
+}
+
+export interface SearchYouTubeResult extends YouTubeSearchResponse {
+  source?: 'backend' | 'piped' | 'none';
+}
+
+const PIPED_MIRRORS = [
+  'https://api.piped.private.coffee',
+  'https://pipedapi.ducks.party',
+];
+
+function formatDurationSec(sec?: number): string | undefined {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return undefined;
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatViewsPt(views?: number): string | undefined {
+  if (!views || !Number.isFinite(views) || views <= 0) return undefined;
+  if (views >= 1_000_000_000) return `${(views / 1_000_000_000).toFixed(1).replace('.', ',')} bi`;
+  if (views >= 1_000_000) return `${Math.round(views / 1_000_000)} mi`;
+  if (views >= 1_000) return `${Math.round(views / 1_000)} mil`;
+  return String(Math.round(views));
+}
+
+function mapPipedItems(rawItems: unknown): YouTubeVideoMeta[] {
+  if (!Array.isArray(rawItems)) return [];
+  const out: YouTubeVideoMeta[] = [];
+  const seen = new Set<string>();
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const it = item as {
+      type?: string;
+      url?: string;
+      title?: string;
+      thumbnail?: string;
+      uploaderName?: string;
+      duration?: number;
+      views?: number;
+      uploadedDate?: string;
+    };
+    if (it.type && it.type !== 'stream') continue;
+    const urlStr = typeof it.url === 'string' ? it.url : '';
+    const m = urlStr.match(/[?&]v=([a-zA-Z0-9_-]{11})/) || urlStr.match(/\/([a-zA-Z0-9_-]{11})$/);
+    const videoId = m?.[1];
+    if (!videoId || seen.has(videoId)) continue;
+    seen.add(videoId);
+    const dur = typeof it.duration === 'number' && it.duration > 0 ? Math.round(it.duration) : undefined;
+    out.push({
+      videoId,
+      title: typeof it.title === 'string' && it.title.trim() ? it.title.trim() : 'Vídeo do YouTube',
+      author: typeof it.uploaderName === 'string' && it.uploaderName.trim() ? it.uploaderName.trim() : 'YouTube',
+      thumbnailUrl:
+        typeof it.thumbnail === 'string' && it.thumbnail.startsWith('https://')
+          ? it.thumbnail
+          : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      watchUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      durationSec: dur,
+      durationText: formatDurationSec(dur),
+      viewsText: formatViewsPt(it.views),
+      publishedText: typeof it.uploadedDate === 'string' && it.uploadedDate.trim() ? it.uploadedDate.trim() : undefined,
+    });
+  }
+  return out;
+}
+
+async function fetchPipedSearch(
+  query: string,
+  nextpage?: string,
+  preferredMirror?: string
+): Promise<SearchYouTubeResult | null> {
+  const mirrors = preferredMirror
+    ? [preferredMirror, ...PIPED_MIRRORS.filter((m) => m !== preferredMirror)]
+    : PIPED_MIRRORS;
+
+  for (const base of mirrors) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const endpoint = nextpage
+        ? `${base}/nextpage/search?q=${encodeURIComponent(query)}&filter=videos&nextpage=${encodeURIComponent(nextpage)}`
+        : `${base}/search?q=${encodeURIComponent(query)}&filter=videos`;
+      const res = await fetch(endpoint, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      clearTimeout(timeout);
+      if (!res.ok) continue;
+      const json = (await res.json()) as { items?: unknown; nextpage?: string | null };
+      const results = mapPipedItems(json.items);
+      if (results.length === 0) continue;
+      const nextTok =
+        typeof json.nextpage === 'string' && json.nextpage.length > 0
+          ? `piped:${JSON.stringify({ b: base, q: query, n: json.nextpage })}`
+          : null;
+      return {
+        ok: true,
+        results,
+        artist: null,
+        nextToken: nextTok,
+        source: 'piped',
+      };
+    } catch {
+      // Try next mirror
+    }
+  }
+  return null;
+}
+
+function getApiBase(): string {
+  const envBase = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_API_BASE_URL;
+  return envBase ? envBase.replace(/\/+$/, '') : '';
+}
+
+export async function searchYouTubeVideosClient(
+  query: string,
+  options?: { nextToken?: string | null }
+): Promise<SearchYouTubeResult> {
+  const apiBase = getApiBase();
+  const isGithub = isStaticGitHubHost();
+  const nextToken = options?.nextToken ?? null;
+
+  // Handle pagination tokens seamlessly across backend & Piped mirrors
+  if (nextToken) {
+    if (nextToken.startsWith('piped:')) {
+      try {
+        const parsed = JSON.parse(nextToken.slice('piped:'.length)) as {
+          b: string;
+          q: string;
+          n: string;
+        };
+        const paged = await fetchPipedSearch(parsed.q, parsed.n, parsed.b);
+        if (paged) return paged;
+      } catch {
+        // Ignore malformed token
+      }
+      return { ok: false, results: [], nextToken: null, source: 'none' };
+    }
+
+    const rawTok = nextToken.startsWith('backend:') ? nextToken.slice('backend:'.length) : nextToken;
+    try {
+      const res = await fetch(`${apiBase}/api/youtube/search?token=${encodeURIComponent(rawTok)}`);
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as YouTubeSearchResponse;
+        if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
+          return {
+            ...data,
+            nextToken: data.nextToken ? `backend:${data.nextToken}` : null,
+            source: 'backend',
+          };
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return { ok: false, results: [], nextToken: null, source: 'none' };
+  }
+
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return { ok: false, results: [], nextToken: null, source: 'none' };
+  }
+
+  // 1. Prefer our own backend when available (or when VITE_API_BASE_URL is set on GitHub Pages)
+  if (!isGithub || apiBase) {
+    try {
+      const res = await fetch(`${apiBase}/api/youtube/search?q=${encodeURIComponent(trimmed)}`);
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as YouTubeSearchResponse;
+        if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
+          return {
+            ...data,
+            nextToken: data.nextToken ? `backend:${data.nextToken}` : null,
+            source: 'backend',
+          };
+        }
+      }
+    } catch {
+      // Fall through to CORS-enabled public Piped mirrors
+    }
+  }
+
+  // 2. Live YouTube search directly from static hosts (GitHub Pages) via CORS-enabled Piped mirrors
+  const piped = await fetchPipedSearch(trimmed);
+  if (piped) return piped;
+
+  return { ok: false, results: [], nextToken: null, source: 'none' };
 }
 
 export async function generateAiChoreo(params: {

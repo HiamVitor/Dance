@@ -25,8 +25,8 @@ import {
   buildQuickYouTubeSong,
   extractYouTubeIdClient,
   resolveYouTubeOEmbedClient,
+  searchYouTubeVideosClient,
   YouTubeArtistMeta,
-  YouTubeSearchResponse,
   YouTubeVideoMeta,
 } from '../lib/youtubeChoreo';
 import { AiChoreoRecord, Difficulty, EditionGroup, Song, SongRecord } from '../types/game';
@@ -221,23 +221,12 @@ export function SongsView({
       }
 
       const effectiveQuery = mode === 'dance' ? `${raw} just dance choreography` : raw;
-      const isGithub = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
-      if (!isGithub) {
-        try {
-          const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(effectiveQuery)}`);
-          const ct = res.headers.get('content-type') || '';
-          if (res.ok && ct.includes('application/json')) {
-            const data = (await res.json()) as YouTubeSearchResponse;
-            if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
-              setYtResults(data.results);
-              setYtArtist(data.artist ?? null);
-              setYtNextToken(data.nextToken ?? null);
-              return;
-            }
-          }
-        } catch {
-          // Fall back to verified presets
-        }
+      const liveRes = await searchYouTubeVideosClient(effectiveQuery);
+      if (liveRes.ok && Array.isArray(liveRes.results) && liveRes.results.length > 0) {
+        setYtResults(liveRes.results);
+        setYtArtist(liveRes.artist ?? null);
+        setYtNextToken(liveRes.nextToken ?? null);
+        return;
       }
 
       const presetMatches = searchPresetYouTubeSongs(raw, 100).map((p) => ({
@@ -249,9 +238,9 @@ export function SongsView({
       }));
       setYtResults(presetMatches);
       if (presetMatches.length === 0) {
-        setYtSearchNote('Não achamos na lista pronta. Clique em "Abrir no YouTube", copie o link da dança e cole aqui!');
-      } else if (isGithub) {
-        setYtSearchNote(`Mostrando todos os ${presetMatches.length} vídeos verificados encontrados para "${raw}". Para outros vídeos, clique em "Abrir no YouTube" e cole o link aqui.`);
+        setYtSearchNote('Não encontramos resultados online agora. Clique em "Abrir no YouTube", copie o link e cole aqui!');
+      } else {
+        setYtSearchNote(`Mostrando todos os ${presetMatches.length} vídeos verificados encontrados para "${raw}".`);
       }
     } finally {
       setYtSearching(false);
@@ -267,13 +256,7 @@ export function SongsView({
     if (!ytNextToken || ytLoadingMore) return;
     setYtLoadingMore(true);
     try {
-      const res = await fetch(`/api/youtube/search?token=${encodeURIComponent(ytNextToken)}`);
-      const ct = res.headers.get('content-type') || '';
-      if (!res.ok || !ct.includes('application/json')) {
-        setYtNextToken(null);
-        return;
-      }
-      const data = (await res.json()) as YouTubeSearchResponse;
+      const data = await searchYouTubeVideosClient(ytQuery, { nextToken: ytNextToken });
       if (data.ok && Array.isArray(data.results) && data.results.length > 0) {
         setYtResults((prev) => {
           const seen = new Set(prev.map((v) => v.videoId));
@@ -283,8 +266,6 @@ export function SongsView({
       } else {
         setYtNextToken(null);
       }
-    } catch {
-      setYtNextToken(null);
     } finally {
       setYtLoadingMore(false);
     }
